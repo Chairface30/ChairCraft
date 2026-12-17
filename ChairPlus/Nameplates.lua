@@ -58,15 +58,44 @@ local function RoleState(unit)
     return "npNonTank"
 end
 
--- Which state a mob is in, or nil for its normal color.
+-- The group's own name for someone known only as "nameplate3target" and the
+-- like. The role is only given for party/raid names: asked of a borrowed name
+-- it comes back NONE, and the other tank would read as a non-tank.
+local function GroupUnit(unit)
+    local okRaid, inRaid = pcall(_G.IsInRaid)
+    local prefix, count = "party", 4
+    if okRaid and ns.Bool(inRaid) then prefix, count = "raid", 40 end
+    for i = 1, count do
+        local member = prefix .. i
+        if Bool(_G.UnitExists, member) and Bool(_G.UnitIsUnit, unit, member) then
+            return member
+        end
+    end
+    return nil
+end
+
+-- What each plate was last known to be on, for when the game won't say.
+-- Only "another tank has it" is kept: a mob a tank holds stays held while
+-- they tab to the next one, and a stale "mine" would be the dangerous lie.
+local remembered = {}  -- unit -> state
+
+-- Which state a mob is in, or nil for its normal color; whether that was a
+-- real answer (false: the game would not say); and how it was decided, for
+-- the probe.
 --
 -- Asked the way the threat % is (see ns.ThreatAlias below): in combat Forever
 -- keeps a "nameplateN" unit's threat secret but answers in the clear for
 -- another name the same mob has -- your target, a group member's target. So
 -- that name is asked first, and the plate's own after it.
-function ns.NameplateState(unit)
+--
+-- Only a positive answer counts as real. A "no" asked through the plate alone
+-- (not in combat, not on anyone in the group) can be the client hiding the
+-- answer rather than giving it -- in a party UnitInRaid is always a plain no,
+-- whatever UnitInParty keeps secret -- so it must not wipe what is remembered.
+local function Resolve(unit)
     local alias = ns.ThreatAlias and ns.ThreatAlias(unit)
     local mobs = alias and { alias, unit } or { unit }
+    local via = alias and ("through " .. alias) or "through the plate only"
 
     -- A mob the client won't say is fighting is let through while you are.
     local fighting
@@ -74,8 +103,12 @@ function ns.NameplateState(unit)
         fighting = Bool(_G.UnitAffectingCombat, mob)
         if fighting ~= nil then break end
     end
-    if fighting == false then return nil end
-    if fighting == nil and not ns.PlayerFighting() then return nil end
+    if not ns.PlayerFighting() and fighting ~= true then
+        return nil, true, "you are out of combat"
+    end
+    if fighting == false then
+        return nil, alias ~= nil, "the mob says it is not in combat, " .. via
+    end
 
     local status
     for _, mob in ipairs(mobs) do
@@ -83,16 +116,17 @@ function ns.NameplateState(unit)
         status = okS and ns.Num(s) or nil
         if status then break end
     end
-    if status == 3 then return "npMine" end
-    if status == 1 or status == 2 then return "npChanging" end
+    if status == 3 then return "npMine", true, "your threat status 3, " .. via end
+    if status == 1 or status == 2 then return "npChanging", true, "your threat status " .. status .. ", " .. via end
 
     -- Someone else has it: who. The threat list says who is tanking it.
     local rows = alias and ns.ThreatRows and ns.ThreatRows(alias)
     if type(rows) == "table" then
         for _, row in ipairs(rows) do
             if row.tanking then
-                if row.isMe then return "npMine" end
-                return row.unit and RoleState(row.unit) or "npNonTank"
+                if row.isMe then return "npMine", true, "you top its threat list, " .. via end
+                local state = row.unit and RoleState(row.unit) or "npNonTank"
+                return state, true, (row.unit or "?") .. " tops its threat list, " .. via
             end
         end
     end
@@ -101,13 +135,39 @@ function ns.NameplateState(unit)
     for _, mob in ipairs(mobs) do
         local target = mob .. "target"
         if Bool(_G.UnitExists, target) then
-            if Bool(_G.UnitIsUnit, target, "player") then return "npMine" end
-            local grouped = Bool(_G.UnitInParty, target) or Bool(_G.UnitInRaid, target)
-            if grouped then return RoleState(target) end
-            if grouped == false then return nil end
+            if Bool(_G.UnitIsUnit, target, "player") then return "npMine", true, "it targets you, through " .. mob end
+            local member = GroupUnit(target)
+            if member then
+                return RoleState(member), true, "it targets " .. member .. ", through " .. mob
+            end
         end
     end
-    return nil
+    return nil, false, "the game won't say, " .. via
+end
+
+-- What each plate's color was decided by, for the probe.
+local stateWhy = {}
+
+-- The state to paint. When the game won't say -- nobody in the group has the
+-- mob targeted, so its threat is secret -- the last real answer stands if it
+-- was another tank, until a real answer replaces it, the plate goes, or the
+-- fight ends.
+function ns.NameplateState(unit)
+    local state, sure, why = Resolve(unit)
+    if sure then
+        remembered[unit] = (state == "npOtherTank") and state or nil
+        stateWhy[unit] = why
+        return state
+    end
+    local kept = remembered[unit]
+    stateWhy[unit] = why .. (kept and ("; keeping " .. kept) or "; nothing remembered")
+    return kept
+end
+
+function ns.NameplateStateWhy(unit) return stateWhy[unit] end
+
+function ns.ForgetNameplateStates(unit)
+    if unit then remembered[unit] = nil else wipe(remembered) end
 end
 
 local function Paint(unit)
@@ -159,7 +219,10 @@ end
 
 local function OnEvent(_, event, unit)
     if event == "PLAYER_REGEN_DISABLED" then StartColorTicker()
-    elseif event == "PLAYER_REGEN_ENABLED" then StopColorTicker() end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        StopColorTicker()
+        ns.ForgetNameplateStates()
+    end
     if event == "NAME_PLATE_UNIT_ADDED" then
         if type(unit) == "string" and not Bool(_G.UnitIsFriend, "player", unit) then
             plates[unit] = true
@@ -167,6 +230,8 @@ local function OnEvent(_, event, unit)
         end
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         if type(unit) == "string" then
+            -- The next mob to get this plate is a different one.
+            ns.ForgetNameplateStates(unit)
             local bar = HealthBar(unit)
             if bar and original[bar] then
                 local c = original[bar]
@@ -263,6 +328,7 @@ function ns.ProbeNameplates()
                 ns.Print(string.format("  %s: threat status %s, targeting me %s, health bar %s, state %s",
                     unit, statusText, targetText, HealthBar(unit) and "yes" or "no",
                     tostring(ns.NameplateState(unit))))
+                ns.Print("    color: " .. tostring(ns.NameplateStateWhy(unit)))
                 -- Your own % asked through the plate, and through the name the
                 -- plate borrows (the meter's way), to see which one answers.
                 local function Pct(mob)
@@ -280,6 +346,11 @@ function ns.ProbeNameplates()
                 if ns.IsEnabled("npThreatText") and ns.ShowNameplateThreatText then
                     ns.ShowNameplateThreatText(unit)
                     ns.Print("    plate: " .. tostring(ns.npThreatWhy and ns.npThreatWhy[unit] or "nothing drawn"))
+                    local others = ns.NameplateOthersPct and ns.NameplateOthersPct(unit) or {}
+                    local secrets = 0
+                    for _, v in ipairs(others) do if ns.IsSecret(v) then secrets = secrets + 1 end end
+                    ns.Print(string.format("    the others' %% through the plate: %d answered, %d of them secret",
+                        #others, secrets))
                 end
             end
         end
@@ -377,6 +448,29 @@ local function SecretOwnPct(unit)
     return nil
 end
 
+-- Every other group member's scaled threat on a mob, secret or plain, for
+-- the tank's view when the list itself can't be read.
+local function OthersSecretPct(unit)
+    local detailed = _G.UnitDetailedThreatSituation
+    local out = {}
+    if type(detailed) ~= "function" then return out end
+    local okRaid, inRaid = pcall(_G.IsInRaid)
+    local prefix, count = "party", 4
+    if okRaid and ns.Bool(inRaid) then prefix, count = "raid", 40 end
+    for i = 1, count do
+        local member = prefix .. i
+        if Bool(_G.UnitExists, member) and not Bool(_G.UnitIsUnit, member, "player") then
+            local ok, _, _, scaled = pcall(detailed, member, unit)
+            if ok and type(scaled) == "number" then out[#out + 1] = scaled end
+        end
+    end
+    return out
+end
+ns.NameplateOthersPct = OthersSecretPct   -- for the probe
+
+-- Who last held each plate's mob, by first name, from when it could be read.
+local holderNames = {}   -- unit -> name
+
 -- Why each plate last showed what it did, for the probe.
 local whyByUnit = {}
 ns.npThreatWhy = whyByUnit
@@ -435,8 +529,33 @@ function ns.NameplateThreatText(unit)
         if holder and me then
             local pct = math.floor(me.pct + 0.5)
             local name = FirstName(holder)
+            holderNames[unit] = name
             Why(unit, "tank view: someone else holds it, your % to take it back, " .. via)
             return (name and (name .. " ") or "") .. pct .. "%", 1, 0.25, 0.2
+        end
+        if me and me.tanking == false and not holder then holderNames[unit] = nil end
+
+        -- Nothing readable, so the numbers are secret through the plate. A
+        -- secret can't be compared, but it can still be drawn as it is.
+        if #rows == 0 then
+            local state = ns.NameplateState and ns.NameplateState(unit)
+            if state == "npOtherTank" or state == "npNonTank" then
+                -- Someone else holds it: your own % to take it back.
+                local secret = SecretOwnPct(unit)
+                if ns.IsSecret(secret) then
+                    Why(unit, "tank view: someone else holds it, your % is secret through the plate")
+                    return nil, 1, 0.25, 0.2, secret, holderNames[unit]
+                end
+            else
+                -- Everyone else's %, one bar each laid over the others: the
+                -- longest is the highest behind you, read without comparing.
+                local others = OthersSecretPct(unit)
+                if #others > 0 then
+                    Why(unit, "tank view: the others' % are secret through the plate, " .. #others
+                        .. " bar(s), the longest shows")
+                    return nil, 1, 1, 1, nil, nil, others
+                end
+            end
         end
         if alias then return Why(unit, "tank view: no readable threat list " .. via) end
         return Why(unit, "tank view: nobody has this mob targeted, and its threat list is secret "
@@ -531,57 +650,84 @@ local BANDS = {
 }
 local BAR_H = 3
 
-local function SecretBar(label, secret)
-    if not ns.IsSecret(secret) then
-        if label.bands then
-            for _, band in ipairs(label.bands) do band:Hide() end
-        end
-        return false
+-- Given several values, one set of bands per value is laid over the others
+-- (only the first has a backing), so what shows is the longest of them: the
+-- highest, found without any value being compared.
+local function HideBands(label)
+    for _, set in ipairs(label.bandSets or {}) do
+        for _, band in ipairs(set) do band:Hide() end
     end
-    if not label.bands then
-        label.bands = {}
-        for i, b in ipairs(BANDS) do
-            local band = CreateFrame("StatusBar", nil, label.frame)
-            band:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
-            band:SetStatusBarColor(b[3], b[4], b[5])
-            band:SetMinMaxValues(b[1], b[2])
+end
+
+local function BandSet(label, k)
+    label.bandSets = label.bandSets or {}
+    local set = label.bandSets[k]
+    if set then return set end
+    set = {}
+    for i, b in ipairs(BANDS) do
+        local band = CreateFrame("StatusBar", nil, label.frame)
+        band:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+        band:SetStatusBarColor(b[3], b[4], b[5])
+        band:SetMinMaxValues(b[1], b[2])
+        if k == 1 then
             local back = band:CreateTexture(nil, "BACKGROUND")
             back:SetAllPoints()
             back:SetColorTexture(0, 0, 0, 0.6)
-            label.bands[i] = band
+        else
+            band:SetFrameLevel((ns.Num(label.bandSets[1][i]:GetFrameLevel()) or 1) + 1)
         end
+        set[i] = band
     end
+    label.bandSets[k] = set
+    return set
+end
+
+local function SecretBar(label, values)
+    if type(values) ~= "table" then
+        values = (type(values) == "number") and { values } or {}
+    end
+    HideBands(label)
+    if #values == 0 then return false end
     local okW, width = pcall(label.frame.GetWidth, label.frame)
     width = okW and ns.Num(width) or 0
     if width <= 0 then width = 110 end
-    local x = 0
     local drew = true
-    for i, b in ipairs(BANDS) do
-        local band = label.bands[i]
-        local w = width * (b[2] - b[1]) / 100
-        band:ClearAllPoints()
-        band:SetPoint("TOPLEFT", label.frame, "TOPLEFT", x, 0)
-        band:SetSize(w, BAR_H)
-        x = x + w
-        if not pcall(band.SetValue, band, secret) then drew = false end
-        band:Show()
+    for k, value in ipairs(values) do
+        local set = BandSet(label, k)
+        local x = 0
+        for i, b in ipairs(BANDS) do
+            local band = set[i]
+            local w = width * (b[2] - b[1]) / 100
+            band:ClearAllPoints()
+            band:SetPoint("TOPLEFT", label.frame, "TOPLEFT", x, 0)
+            band:SetSize(w, BAR_H)
+            x = x + w
+            if not pcall(band.SetValue, band, value) then drew = false end
+            band:Show()
+        end
     end
-    if not drew then
-        for _, band in ipairs(label.bands) do band:Hide() end
-    end
+    if not drew then HideBands(label) end
     return drew
 end
 
 local function ShowText(unit)
     local label = Label(unit)
     if not label then return end
-    local text, r, g, b, secret
+    local text, r, g, b, secret, prefix, many
     if ns.IsEnabled("npThreatText") then
-        local ok, t, rr, gg, bb, sp = pcall(ns.NameplateThreatText, unit)
-        if ok then text, r, g, b, secret = t, rr, gg, bb, sp end
+        local ok, t, rr, gg, bb, sp, pre, list = pcall(ns.NameplateThreatText, unit)
+        if ok then text, r, g, b, secret, prefix, many = t, rr, gg, bb, sp, pre, list end
     end
     SecretBar(label, nil)
-    if text then
+    if not text and type(many) == "table" and #many > 0 then
+        -- Several secrets: bars only, since text can't pick the highest.
+        label.text:Hide()
+        local shown = SecretBar(label, many)
+        if not shown then
+            whyByUnit[unit] = (whyByUnit[unit] or "") .. " (the game refused the bars)"
+        end
+        if shown then label.frame:Show() else label.frame:Hide() end
+    elseif text then
         label.text:SetText(text)
         label.text:SetTextColor(r or 1, g or 1, b or 1)
         label.text:Show()
@@ -589,8 +735,9 @@ local function ShowText(unit)
     elseif ns.IsSecret(secret) then
         -- A secret as text, if the client will print it; if not, as a bar,
         -- which takes a secret the way the combo pips do.
-        local shown = pcall(label.text.SetFormattedText, label.text, "%d%%", secret)
-            or pcall(function() label.text:SetText(string.format("%d%%", secret)) end)
+        local fmt = (type(prefix) == "string" and prefix ~= "") and (prefix:gsub("%%", "%%%%") .. " %d%%") or "%d%%"
+        local shown = pcall(label.text.SetFormattedText, label.text, fmt, secret)
+            or pcall(function() label.text:SetText(string.format(fmt, secret)) end)
         if shown then
             label.text:SetTextColor(r or 1, g or 1, b or 1)
             label.text:Show()
@@ -641,6 +788,7 @@ local function OnTextEvent(_, event, unit)
             local plate = Plate(unit)
             if plate and labels[plate] then labels[plate].frame:Hide() end
             textPlates[unit] = nil
+            holderNames[unit] = nil
         end
     elseif event == "PLAYER_REGEN_DISABLED" then
         StartTicker()
@@ -648,6 +796,7 @@ local function OnTextEvent(_, event, unit)
     elseif event == "PLAYER_REGEN_ENABLED" then
         StopTicker()
         HideAllText()
+        wipe(holderNames)
     elseif event == "UNIT_THREAT_LIST_UPDATE" then
         if type(unit) == "string" and textPlates[unit] then ShowText(unit) end
     end

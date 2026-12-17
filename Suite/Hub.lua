@@ -88,7 +88,7 @@ end
 -------------------------------------------------------------------------------
 -- The text box
 -------------------------------------------------------------------------------
--- Text to copy out, or paste in. The flight-times panel uses it.
+-- Text to copy out, or paste in. ChairIgnore's filter export and import use it.
 
 local textBox
 
@@ -203,20 +203,6 @@ local function Witness(part)
         if not ns then return nil end
         local line = string.format("settings=%s",
             tostring(ns.settings ~= nil))
-        -- The flight timer depends on calls this client may not have, and it
-        -- has already gone quiet once because of that.
-        if ns.FlightStatus then
-            local okF, f = pcall(ns.FlightStatus)
-            if okF and f then
-                line = line .. string.char(10) .. string.format(
-                    "      flight: taxi=%s nodes=%s tooltip=%s routes=%s hardcoded=%s speed=%.2fx"
-                        .. " frequentFlyer=%s (%.2fx time)",
-                    tostring(f.taxiProbe or "NONE"), tostring(f.nodes),
-                    tostring(f.tooltip), tostring(f.routes), tostring(f.hardcoded),
-                    f.speed or 1, f.frequentFlyer == nil and "unknown" or tostring(f.frequentFlyer),
-                    f.perkTime or 0.8)
-            end
-        end
         return line
     end
     return nil

@@ -1016,6 +1016,13 @@ end
 
 -- Core.lua calls this for each player ignored the normal way.
 function ns.OnIgnoredNormally(full)
+    -- Once each: the list sync and the ignore call can both report one.
+    local key = ns.Key(ns.FullName(full))
+    if not key then return end
+    if ask and ask:IsShown() and ns.Key(ns.FullName(ask.player)) == key then return end
+    for _, queued in ipairs(queue) do
+        if ns.Key(ns.FullName(queued)) == key then return end
+    end
     queue[#queue + 1] = full
     ShowNext()
 end

@@ -388,8 +388,8 @@ SUITE_TABLE.UnitFullName = function(unit) local ok, a, b = pcall(UnitName, unit)
 SUITE_TABLE.IsSecret = function(v) return not pcall(function() return "" .. tostring(v) end) end
 local files = {
     "Core.lua", "Config.lua", "OSD.lua", "StatusBars.lua", "FormBar.lua", "QueuedCost.lua", "Quests.lua", "Gossip.lua",
-    "Vendor.lua", "Restock.lua", "Cooldowns.lua", "Loot.lua", "FlightData.lua", "Flight.lua", "Camera.lua", "SelfHighlight.lua", "Tracking.lua", "Enchanting.lua", "Arrow.lua", "InstanceData.lua", "InstanceMap.lua",
-    "Threat.lua", "Nameplates.lua", "Tooltips.lua", "Mail.lua", "Social.lua", "Invite.lua", "Role.lua", "LFG.lua", "Movers.lua", "Backup.lua", "Commands.lua",
+    "Vendor.lua", "Restock.lua", "Cooldowns.lua", "Loot.lua", "Camera.lua", "SelfHighlight.lua", "Tracking.lua", "Enchanting.lua", "Arrow.lua", "InstanceData.lua", "InstanceMap.lua",
+    "Threat.lua", "Nameplates.lua", "Tooltips.lua", "Mail.lua", "Social.lua", "Invite.lua", "Role.lua", "Playstyle.lua", "LFG.lua", "Movers.lua", "Backup.lua", "Commands.lua",
 }
 for _, file in ipairs(files) do
     local chunk, err = loadfile("ChairPlus/" .. file)
@@ -431,7 +431,7 @@ if failures:
 # layer -- below saved settings, so a test that saves a value still wins --
 # and the tests about the shipped defaults ask for stock=True.
 MASTER_TOGGLES = ("osd", "quests", "autoGossip", "sellJunk", "repairGear",
-                  "fasterLoot", "flight", "maxCameraZoom")
+                  "fasterLoot", "maxCameraZoom")
 
 
 def fresh(stock=False):
@@ -803,6 +803,30 @@ LOOT_SLOTS = 3 FireEvent('LOOT_READY')
 looted = sorted(rt.eval("LOOTED").values())
 check("with bags full, coin and currency are still taken", looted == [2, 3], str(looted))
 
+print("\nBind on Pickup warning")
+BIND = """
+CONFIRMED = {}
+function ConfirmLootRoll(id, kind) table.insert(CONFIRMED, "roll:" .. id .. ":" .. kind) end
+function ConfirmLootSlot(slot) table.insert(CONFIRMED, "slot:" .. slot) end
+HIDDEN = {}
+function StaticPopup_Hide(which) HIDDEN[which] = true end
+"""
+rt, g = fresh(stock=True)
+rt.execute(BIND + "BOOT() FireEvent('CONFIRM_LOOT_ROLL', 7, 1) FireEvent('LOOT_BIND_CONFIRM', 2)")
+check("left off, the question is left to you", rt.eval("#CONFIRMED") == 0)
+rt.execute('NS.Set("skipBindConfirm", true) FireEvent("CONFIRM_LOOT_ROLL", 7, 1)')
+check("a Need roll goes in as clicked", list(rt.eval("CONFIRMED").values()) == ["roll:7:1"]
+      and rt.eval("HIDDEN.CONFIRM_LOOT_ROLL") is True)
+rt.execute('CONFIRMED = {} FireEvent("CONFIRM_DISENCHANT_ROLL", 8, 3)')
+check("so does Disenchant", list(rt.eval("CONFIRMED").values()) == ["roll:8:3"])
+rt.execute('CONFIRMED = {} FireEvent("LOOT_BIND_CONFIRM", 2)')
+check("looting one from the window is confirmed", list(rt.eval("CONFIRMED").values()) == ["slot:2"]
+      and rt.eval("HIDDEN.LOOT_BIND") is True)
+rt.execute('CONFIRMED = {} SHIFT = true FireEvent("CONFIRM_LOOT_ROLL", 9, 2) SHIFT = false')
+check("holding shift leaves it to you", rt.eval("#CONFIRMED") == 0)
+rt.execute('NS.Set("skipBindConfirm", false) FireEvent("CONFIRM_LOOT_ROLL", 9, 2)')
+check("switched off, it stops answering", rt.eval("#CONFIRMED") == 0)
+
 print("\nCamera")
 rt, g = fresh()
 rt.execute("BOOT()")
@@ -1009,675 +1033,6 @@ check("with no item APIs at all, no phantom profession count appears",
       line is not None and "INV_Misc_Bag_09" not in line, f"line: {line}")
 
 print("")
-print("Flight path timer")
-
-FLIGHT_HARNESS = """
--- The flight driver throttles itself to four ticks a second, so the shared
--- harness tick of 0.1s would never reach it. Only this suite's runtime is
--- affected; each test gets a fresh one.
-function DRIVER_TICK()
-    for _, f in ipairs(FRAMES) do
-        local s = rawget(f, "_scripts")
-        if s and s.OnUpdate and rawget(f, "_shown") then s.OnUpdate(f, 0.3) end
-    end
-end
-
-ON_TAXI = false
--- UnitOnTaxi is the call that exists here; IsOnTaxi is the one the first
--- version assumed and this client does not provide.
-function UnitOnTaxi(unit) return ON_TAXI end
-
--- The classic flight map API. TaxiNodeGetType says which node we are standing
--- at; the rest are destinations.
-NODES = {
-    { name = "Stormwind, Elwynn", kind = "CURRENT" },
-    { name = "Ironforge, Dun Morogh", kind = "REACHABLE" },
-    { name = "Menethil, Wetlands", kind = "REACHABLE" },
-}
-function NumTaxiNodes() return #NODES end
-function TaxiNodeName(i) return NODES[i] and NODES[i].name end
-function TaxiNodeGetType(i) return NODES[i] and NODES[i].kind end
-function TakeTaxiNode(i) end
-
-HOOKS = {}
-function hooksecurefunc(name, fn) HOOKS[name] = fn end
-function TaxiNodeOnButtonEnter(button) end
-
-TOOLTIP_LINES = {}
-GameTooltip = {
-    AddLine = function(self, text) table.insert(TOOLTIP_LINES, text) end,
-    Show = function() end,
-}
-
--- Fly from the current node to node `slot`, taking `seconds`.
-function FLY(slot, seconds)
-    HOOKS.TakeTaxiNode(slot)
-    ON_TAXI = true
-    DRIVER_TICK()
-    NOW = NOW + seconds
-    DRIVER_TICK()
-    ON_TAXI = false
-    DRIVER_TICK()
-end
-
-function TIMER_TEXT()
-    local f = _G.ChairPlusFlightTimer
-    if not f or not f:IsShown() then return nil end
-    for _, frame in ipairs(FRAMES) do
-        local t = rawget(frame, "_text")
-        -- Anchored: the OSD's inline textures contain "14:14:0:0", which an
-        -- unanchored clock pattern happily matches.
-        if t and (t:match("^%d+:%d%d") or t:match("^|cffffd100%+")) then
-            return t
-        end
-    end
-    return nil
-end
-"""
-
-
-def flight(setup="", hardcoded=False):
-    rt, g = fresh()
-    rt.execute(FLIGHT_HARNESS)
-    # The real FlightData.lua knows Stormwind to Ironforge, and most of the
-    # tests here are about a route nobody has a time for yet.
-    if not hardcoded:
-        rt.execute("NS.flightData = {}")
-    rt.execute(setup)
-    rt.execute("BOOT()")
-    return rt
-
-
-rt = flight()
-check("the taxi hooks are installed", rt.eval("HOOKS.TakeTaxiNode ~= nil") is True)
-check("it found the call this client actually has",
-      str(rt.eval("NS.FlightStatus().taxiProbe")) == "UnitOnTaxi",
-      str(rt.eval("NS.FlightStatus().taxiProbe")))
-
-# The bug: the first version hardcoded IsOnTaxi(), which is absent here, so
-# every flight silently did nothing at all.
-rt2 = flight("UnitOnTaxi = nil IsOnTaxi = function() return ON_TAXI end")
-check("it falls back to IsOnTaxi where that is what exists",
-      str(rt2.eval("NS.FlightStatus().taxiProbe")) == "IsOnTaxi",
-      str(rt2.eval("NS.FlightStatus().taxiProbe")))
-rt2.execute("FLY(2, 150)")
-check("and still records through the fallback",
-      rt2.eval("next(ChairPlusDB.flights) ~= nil") is True)
-
-# With no way to tell at all it must say so, not sit quiet.
-rt3 = flight("UnitOnTaxi = nil IsOnTaxi = nil UnitInVehicle = nil")
-printed = chr(10).join(str(v) for v in rt3.eval("PRINTED").values())
-check("with no taxi call at all it refuses out loud",
-      "Flight timer off" in printed, printed[:160])
-check("and reports no probe", rt3.eval("NS.FlightStatus().taxiProbe") is None,
-      str(rt3.eval("NS.FlightStatus().taxiProbe")))
-
-rt.execute("FLY(2, 150)")
-check("a flight is recorded under source and destination",
-      rt.eval('ChairPlusDB.flights["Stormwind, Elwynn > Ironforge, Dun Morogh"] ~= nil')
-      is True,
-      str(rt.eval("ChairPlusDB.flights")))
-entry = 'ChairPlusDB.flights["Stormwind, Elwynn > Ironforge, Dun Morogh"]'
-check("with the measured time", rt.eval(entry + ".base") == 150)
-check("and one sample", rt.eval(entry + ".n") == 1)
-
-# A route takes what it takes. Flying it again must not move the stored time.
-rt.execute("FLY(2, 150)")
-check("a second identical flight leaves the base alone",
-      rt.eval(entry + ".base") == 150, str(rt.eval(entry + ".base")))
-check("but the flight is counted", rt.eval(entry + ".n") == 2)
-
-# Small jitter is the clock starting and stopping, not a speed change.
-rt.execute("FLY(2, 151)")
-check("a second of jitter is ignored", rt.eval(entry + ".base") == 150)
-check("and does not move the speed factor",
-      rt.eval("ChairPlusDB.flightSpeed == nil or ChairPlusDB.flightSpeed == 1")
-      is True, str(rt.eval("ChairPlusDB.flightSpeed")))
-
-print("")
-print("A /reload in the air")
-CLOCK = "SERVER = 1000 function GetServerTime() return SERVER end "
-rt = flight(CLOCK)
-rt.execute("HOOKS.TakeTaxiNode(2) ON_TAXI = true DRIVER_TICK()")
-check("taking off on a known route writes it down",
-      rt.eval("ChairPlusDB.flightInFlight and ChairPlusDB.flightInFlight.dest") == "Ironforge, Dun Morogh")
-who = rt.eval("ChairPlusDB.flightInFlight.who")
-src = rt.eval("ChairPlusDB.flightInFlight.source")
-note = f'{{ who = "{who}", at = 1000, source = "{src}", dest = "Ironforge, Dun Morogh" }}'
-rt.execute("NOW = NOW + 150 SERVER = SERVER + 150 ON_TAXI = false DRIVER_TICK()")
-check("landing clears it", rt.eval("ChairPlusDB.flightInFlight") is None)
-check("and an ordinary flight is still recorded",
-      rt.eval('ChairPlusDB.flights["Stormwind, Elwynn > Ironforge, Dun Morogh"] ~= nil') is True)
-
-# The reload: a fresh session, 60 seconds after takeoff, already on the taxi.
-rt = flight(CLOCK + f"SERVER = 1060 ON_TAXI = true ChairPlusDB = {{ flightInFlight = {note} }}")
-rt.execute("DRIVER_TICK()")
-text = rt.eval("TIMER_TEXT()")
-check("after the reload the clock carries on from the real takeoff", text is not None and text.startswith("01:0"), text)
-check("for the same flight", "Ironforge" in str(text), text)
-rt.execute("NOW = NOW + 90 SERVER = SERVER + 90 ON_TAXI = false DRIVER_TICK()")
-check("landing does not record a flight timed across a reload",
-      rt.eval('ChairPlusDB.flights["Stormwind, Elwynn > Ironforge, Dun Morogh"]') is None)
-check("and clears the note", rt.eval("ChairPlusDB.flightInFlight") is None)
-
-rt = flight(CLOCK + "ON_TAXI = true ChairPlusDB = { flightInFlight = { who = \"someone else\", at = 1000, "
-            "source = \"Stormwind, Elwynn\", dest = \"Ironforge, Dun Morogh\" } }")
-rt.execute("DRIVER_TICK()")
-check("another character's note is not picked up", "Ironforge" not in str(rt.eval("TIMER_TEXT()")))
-rt = flight(CLOCK + f"SERVER = 1000 + 3600 ON_TAXI = true ChairPlusDB = {{ flightInFlight = {note} }}")
-rt.execute("DRIVER_TICK()")
-check("nor one too old to be this flight", "Ironforge" not in str(rt.eval("TIMER_TEXT()")))
-rt = flight(CLOCK + f"ON_TAXI = false ChairPlusDB = {{ flightInFlight = {note} }}")
-check("logging in on the ground clears a leftover note", rt.eval("ChairPlusDB.flightInFlight") is None)
-
-print("")
-print("Flight speed changes")
-# A permanent speed increase scales every route by the same factor, so one
-# flight over a known route measures it.
-rt = flight()
-rt.execute("FLY(2, 150)")
-rt.execute("PRINTED = {} FLY(2, 120)")
-check("a materially faster flight is read as a speed change",
-      abs(rt.eval("ChairPlusDB.flightSpeed") - 0.8) < 0.001,
-      str(rt.eval("ChairPlusDB.flightSpeed")))
-check("and the base time is still untouched",
-      rt.eval(entry + ".base") == 150, str(rt.eval(entry + ".base")))
-printed = chr(10).join(str(v) for v in rt.eval("PRINTED").values())
-check("the rescale is announced even with summaries off",
-      "0.80x" in printed, printed)
-
-# That factor then applies to routes never flown at the new speed.
-rt.execute('NODES[1].kind = "REACHABLE" NODES[3].kind = "CURRENT"')
-check("every estimate is rescaled by it",
-      abs(rt.eval('(NS.FlightTime("Stormwind, Elwynn", "Ironforge, Dun Morogh"))')
-          - 120) < 0.001,
-      str(rt.eval('(NS.FlightTime("Stormwind, Elwynn", "Ironforge, Dun Morogh"))')))
-
-# A new route learned while boosted is stored at base speed, so it is
-# comparable with everything else.
-rt = flight()
-rt.execute("FLY(2, 150)")
-rt.execute("FLY(2, 120)")          # speed factor becomes 0.8
-rt.execute('NODES[2].kind = "REACHABLE" NODES[3].kind = "REACHABLE"')
-rt.execute("FLY(3, 80)")           # a new route, flown while boosted
-check("a route learned while boosted stores its unboosted base",
-      abs(rt.eval('ChairPlusDB.flights["Stormwind, Elwynn > Menethil, Wetlands"].base')
-          - 100) < 0.001,
-      str(rt.eval('ChairPlusDB.flights["Stormwind, Elwynn > Menethil, Wetlands"].base')))
-
-# Frequent Flyer, a Legacy perk: 20% faster flights for a character that has
-# it unlocked. Per character, so it never moves the account's speed factor.
-PERK = """PERK = false
-C_UnitAuras = { GetAuraDataByIndex = function(unit, index)
-    if PERK and index == 1 then return { name = "Frequent Flyer" } end
-    return nil
-end }
-"""
-rt = flight(PERK)
-rt.execute("FLY(2, 150)")
-rt.execute("PERK = true HOOKS.TakeTaxiNode(2) ON_TAXI = true DRIVER_TICK()")
-text = rt.eval("TIMER_TEXT()")
-check("with Frequent Flyer the countdown is 20% shorter", text is not None and text.startswith("02:00"), text)
-rt.execute("NOW = NOW + 120 DRIVER_TICK() ON_TAXI = false DRIVER_TICK()")
-check("and the faster flight is not read as a speed change",
-      rt.eval("ChairPlusDB.flightSpeed == nil or ChairPlusDB.flightSpeed == 1") is True,
-      str(rt.eval("ChairPlusDB.flightSpeed")))
-check("nor as a new base", rt.eval(entry + ".base") == 150, str(rt.eval(entry + ".base")))
-rt.execute("PERK = false")
-check("a character without it still gets the full time",
-      abs(rt.eval('(NS.FlightTime("Stormwind, Elwynn", "Ironforge, Dun Morogh"))') - 150) < 0.001)
-rt.execute("PERK = true")
-check("and one with it the shorter one",
-      abs(rt.eval('(NS.FlightTime("Stormwind, Elwynn", "Ironforge, Dun Morogh"))') - 120) < 0.001)
-
-rt = flight(PERK + "PERK = true")
-rt.execute("FLY(2, 120)")
-check("a route first flown with the perk stores its time without it",
-      abs(rt.eval(entry + ".base") - 150) < 0.001, str(rt.eval(entry + ".base")))
-rt.execute("FLY(2, 125)")
-check("a perk that turns out to be a fifth more speed is measured as its own multiplier",
-      abs(rt.eval("ChairPlusDB.flightPerkTime") - 125 / 150) < 0.001
-      and rt.eval("ChairPlusDB.flightSpeed == nil or ChairPlusDB.flightSpeed == 1") is True,
-      str(rt.eval("ChairPlusDB.flightPerkTime")))
-
-# A flight that went wrong is not a speed change.
-rt = flight()
-rt.execute("FLY(2, 150)")
-rt.execute("FLY(2, 900)")
-check("an absurd flight is not treated as a speed change",
-      rt.eval("ChairPlusDB.flightSpeed == nil or ChairPlusDB.flightSpeed == 1")
-      is True, str(rt.eval("ChairPlusDB.flightSpeed")))
-
-# Routes are directional: the way back is its own entry.
-rt = flight()
-rt.execute("FLY(2, 150)")
-rt.execute('NODES[1].kind = "REACHABLE" NODES[2].kind = "CURRENT"')
-rt.execute("FLY(1, 140)")
-check("the return trip is a separate route",
-      rt.eval('ChairPlusDB.flights["Ironforge, Dun Morogh > Stormwind, Elwynn"].base')
-      == 140,
-      str(rt.eval('ChairPlusDB.flights["Ironforge, Dun Morogh > Stormwind, Elwynn"]')))
-
-# A flight that never really happened must not poison the average.
-rt = flight()
-rt.execute("FLY(2, 2)")
-check("a flight shorter than five seconds is not recorded",
-      rt.eval("next(ChairPlusDB.flights) == nil") is True,
-      str(rt.eval("ChairPlusDB.flights")))
-
-print("")
-print("Routes that change when a flight point is learned")
-# The client reports the stops a flight will pass through. ROUTES[slot] lists
-# the end of each hop in order. TaxiGetNodeSlot(slot, hop, true) is the hop's
-# start and false its end, the way Blizzard's own flight map reads it -- the
-# first version had that backwards, and so did this harness, so both passed.
-ROUTE_HARNESS = """
-table.insert(NODES, { name = "Thelsamar, Loch Modan", kind = "REACHABLE" })
-ROUTES = { [2] = { 3, 2 }, [3] = { 3 }, [4] = { 4 } }
-function GetNumRoutes(slot) return ROUTES[slot] and #ROUTES[slot] or 0 end
-function TaxiGetNodeSlot(slot, hop, isSource)
-    local hops = ROUTES[slot]
-    if isSource then return hop == 1 and 1 or hops[hop - 1] end
-    return hops[hop]
-end
-"""
-VIA_MENETHIL = "Stormwind, Elwynn > Menethil, Wetlands > Ironforge, Dun Morogh"
-VIA_THELSAMAR = "Stormwind, Elwynn > Thelsamar, Loch Modan > Ironforge, Dun Morogh"
-ENDS = "Stormwind, Elwynn > Ironforge, Dun Morogh"
-
-def flights(rt):
-    return str(dict(rt.eval("ChairPlusDB.flights") or {}))
-
-def tooltip(rt, slot):
-    rt.execute("TOOLTIP_LINES = {} HOOKS.TaxiNodeOnButtonEnter({ slot = %d })" % slot)
-    return chr(10).join(str(v) for v in rt.eval("TOOLTIP_LINES").values())
-
-def speed_untouched(rt):
-    return rt.eval("ChairPlusDB.flightSpeed == nil or ChairPlusDB.flightSpeed == 1") is True
-
-rt = flight(ROUTE_HARNESS)
-rt.execute("FLY(2, 200)")
-check("a multi-hop flight is recorded under its whole path",
-      rt.eval('ChairPlusDB.flights["%s"].base' % VIA_MENETHIL) == 200, flights(rt))
-check("and not under its two ends",
-      rt.eval('ChairPlusDB.flights["%s"] == nil' % ENDS) is True, flights(rt))
-check("the tooltip reads the path time", "03:20" in tooltip(rt, 2), tooltip(rt, 2))
-
-# The bug this fixes: a new flight point reroutes the same trip, it comes in
-# faster, and the old code took that for a speed increase.
-rt.execute("ROUTES[2] = { 4, 2 }")
-check("a rerouted trip is not yet known", "not yet known" in tooltip(rt, 2), tooltip(rt, 2))
-rt.execute("PRINTED = {} FLY(2, 150)")
-check("it is learned as a new path",
-      rt.eval('ChairPlusDB.flights["%s"].base' % VIA_THELSAMAR) == 150, flights(rt))
-check("without touching the flight speed", speed_untouched(rt),
-      str(rt.eval("ChairPlusDB.flightSpeed")))
-printed = chr(10).join(str(v) for v in rt.eval("PRINTED").values())
-check("or announcing a rescale", "rescaled" not in printed, printed)
-check("and the old path keeps its own time",
-      rt.eval('ChairPlusDB.flights["%s"].base' % VIA_MENETHIL) == 200, flights(rt))
-
-# A real speed change still shows up on a path that is flown again.
-rt.execute("FLY(2, 120)")
-check("a faster flight over the same path is still a speed change",
-      abs((rt.eval("ChairPlusDB.flightSpeed") or 0) - 0.8) < 0.001,
-      str(rt.eval("ChairPlusDB.flightSpeed")))
-
-# Times saved before paths were known are keyed by their two ends. They still
-# give a countdown, but a trip measured against one is never a speed change.
-rt = flight(ROUTE_HARNESS)
-rt.execute('ChairPlusDB.flights["%s"] = { base = 180, n = 3 }' % ENDS)
-check("an old two-ended time still shows for a multi-hop path",
-      "03:00" in tooltip(rt, 2), tooltip(rt, 2))
-rt.execute("FLY(2, 120)")
-check("flying it is not read as a speed change", speed_untouched(rt),
-      str(rt.eval("ChairPlusDB.flightSpeed")))
-check("the path is recorded at what it took",
-      rt.eval('ChairPlusDB.flights["%s"].base' % VIA_MENETHIL) == 120, flights(rt))
-check("and the old time is left where it was",
-      rt.eval('ChairPlusDB.flights["%s"].base' % ENDS) == 180, flights(rt))
-
-# A direct flight's path key is its two-ended key, so nothing already recorded
-# for one-hop routes is lost.
-rt = flight(ROUTE_HARNESS)
-rt.execute('ChairPlusDB.flights["Stormwind, Elwynn > Menethil, Wetlands"] = { base = 90, n = 2 }')
-rt.execute("FLY(3, 90)")
-check("a direct flight keeps using its existing time",
-      rt.eval('ChairPlusDB.flights["Stormwind, Elwynn > Menethil, Wetlands"].n') == 3,
-      flights(rt))
-
-# Which way round the flag reads is not something to stake the path on.
-rt = flight(ROUTE_HARNESS + """
-local real = TaxiGetNodeSlot
-function TaxiGetNodeSlot(slot, hop, flag) return real(slot, hop, not flag) end
-""")
-rt.execute("FLY(2, 200)")
-check("the path reads the same with the flag the other way round",
-      rt.eval('ChairPlusDB.flights["%s"].base' % VIA_MENETHIL) == 200, flights(rt))
-
-# A hop that does not join on to the one before is not a path.
-rt = flight(ROUTE_HARNESS + """
-function TaxiGetNodeSlot(slot, hop, isSource) return isSource and 4 or 2 end
-""")
-rt.execute("FLY(2, 200)")
-check("a chain that does not start here is not trusted",
-      rt.eval('ChairPlusDB.flights["%s"].base' % ENDS) == 200, flights(rt))
-
-# A path the client will not describe falls back to the two ends.
-rt = flight(ROUTE_HARNESS + 'function TaxiGetNodeSlot() error("no") end')
-rt.execute("FLY(2, 200)")
-check("with no readable path the flight is keyed by its ends",
-      rt.eval('ChairPlusDB.flights["%s"].base' % ENDS) == 200, flights(rt))
-
-print("")
-print("Hardcoded flight times")
-# FlightData.lua keys a route by its stops' names, each cut at the first comma.
-LISTED = """
-FACTION = "Alliance"
-function UnitFactionGroup() return FACTION end
-"""
-def said(rt):
-    return " ".join(str(v) for v in rt.eval("PRINTED").values())
-
-
-TEST_DATA = """
-NS.flightData = {
-    Alliance = {
-        ["Stormwind > Ironforge"] = 150,
-        ["Stormwind > Menethil > Ironforge"] = 210,
-    },
-    Horde = { ["Stormwind > Ironforge"] = 99 },
-}
-"""
-
-rt = flight(LISTED, hardcoded=True)
-check("the real table is loaded, both factions",
-      rt.eval("NS.FlightHardcodedCount()") > 2000, str(rt.eval("NS.FlightHardcodedCount()")))
-check("and holds Stormwind to Ironforge",
-      rt.eval('NS.flightData.Alliance["Stormwind > Ironforge"]') == 216)
-check("a never-flown route shows its hardcoded time on the map",
-      "03:36" in tooltip(rt, 2), tooltip(rt, 2))
-
-rt = flight(LISTED + TEST_DATA)
-rt.execute("HOOKS.TakeTaxiNode(2) ON_TAXI = true DRIVER_TICK()")
-check("taking it counts down from the hardcoded time instead of timing",
-      (rt.eval("TIMER_TEXT()") or "").startswith("02:30"), str(rt.eval("TIMER_TEXT()")))
-rt.execute("NOW = NOW + 151 DRIVER_TICK() ON_TAXI = false DRIVER_TICK()")
-check("landing on time keeps the route, measured, without a fuss",
-      rt.eval('ChairPlusDB.flights["%s"].base' % ENDS) == 151
-      and "not the" not in said(rt), said(rt)[-200:])
-check("and a hardcoded time is never taken for a speed change", speed_untouched(rt))
-check("a flight that matches the list is not reported as new",
-      rt.eval("(NS.FlightCorrections())") is None)
-
-rt = flight(LISTED + TEST_DATA)
-rt.execute("PRINTED = {} FLY(2, 170)")
-check("a flight that disagrees with the table says so once",
-      "not the 02:30 on file" in said(rt), said(rt)[-200:])
-check("and its own time wins from then on", "02:50" in tooltip(rt, 2), tooltip(rt, 2))
-check("without touching the flight speed", speed_untouched(rt))
-check("and it is listed as a correction, in the datasheet's shape",
-      "170, -- Stormwind, Ironforge (list had 150)" in str(rt.eval("(NS.FlightCorrections())")),
-      str(rt.eval("(NS.FlightCorrections())")))
-check("under its faction's heading",
-      str(rt.eval("(NS.FlightCorrections())")).startswith("ALLIANCE"))
-
-rt = flight(ROUTE_HARNESS + LISTED + TEST_DATA)
-check("a multi-hop path is looked up by every stop on it",
-      "03:30" in tooltip(rt, 2), tooltip(rt, 2))
-rt.execute("ROUTES[2] = { 4, 2 }")
-check("a path the table does not have is not guessed at",
-      "not yet known" in tooltip(rt, 2), tooltip(rt, 2))
-rt.execute("FLY(2, 300)")
-check("and once flown it is listed as new",
-      "300, -- Stormwind, Thelsamar, Ironforge (new)" in str(rt.eval("(NS.FlightCorrections())")),
-      str(rt.eval("(NS.FlightCorrections())")))
-
-rt = flight(LISTED + TEST_DATA + 'FACTION = "Horde"')
-check("a Horde character reads the Horde table", "01:39" in tooltip(rt, 2), tooltip(rt, 2))
-rt = flight(LISTED + TEST_DATA + 'FACTION = "Horde" NS.flightData.Horde = {}')
-check("and falls back to the other side's for a route only it lists",
-      "02:30" in tooltip(rt, 2), tooltip(rt, 2))
-
-rt = flight(LISTED + """
-FACTION = "Horde"
-NODES = {
-    { name = "The Sepulcher, Silverpine Forest", kind = "CURRENT" },
-    { name = "Undercity, Tirisfal", kind = "REACHABLE" },
-    { name = "Tarren Mill, Hillsbrad", kind = "REACHABLE" },
-}
-""", hardcoded=True)
-check("the Sepulcher to Undercity finds the list's 112s",
-      "01:52" in tooltip(rt, 2), tooltip(rt, 2))
-check("and to Tarren Mill its 95s", "01:35" in tooltip(rt, 3), tooltip(rt, 3))
-check("positions are never needed",
-      rt.eval("TaxiNodePosition") is None)
-
-rt = flight(LISTED + TEST_DATA)
-rt.execute('PRINTED = {} SlashCmdList["CHAIRPLUS"]("flight probe")')
-probe = said(rt)
-check("the probe reports the lookup chain", "faction = Alliance" in probe, probe[:300])
-check("and each destination's key and result",
-      "Stormwind > Ironforge -> 150s" in probe, probe[-400:])
-check("with a total", "found," in probe, probe[-200:])
-
-# This client will not say which stops a flight passes through (2026-09-26:
-# every time flown was saved under its two ends). A multi-hop route in the
-# table is then found by its ends, over flight points you know.
-MULTI_ONLY = """
-NS.flightData = { Alliance = {
-    ["Stormwind > Menethil > Ironforge"] = 210,
-    ["Stormwind > Thelsamar > Ironforge"] = 260,
-} }
-function GetNumRoutes() error("no") end
-"""
-rt = flight(ROUTE_HARNESS + LISTED + MULTI_ONLY)
-check("with no path from the client, a multi-hop route is found by its ends",
-      "03:30" in tooltip(rt, 2), tooltip(rt, 2))
-rt.execute("HOOKS.TakeTaxiNode(2) ON_TAXI = true DRIVER_TICK()")
-check("and counted down from, rather than timed from zero",
-      (rt.eval("TIMER_TEXT()") or "").startswith("03:30"), str(rt.eval("TIMER_TEXT()")))
-rt = flight(ROUTE_HARNESS + LISTED + MULTI_ONLY + 'NODES[3].kind = "NONE"')
-check("a route through a flight point you have not found is not the one",
-      "04:20" in tooltip(rt, 2), tooltip(rt, 2))
-rt.execute('PRINTED = {} SlashCmdList["CHAIRPLUS"]("flight probe")')
-check("and the probe says the route was worked out", "worked out" in said(rt), said(rt)[-400:])
-
-print("")
-print("Flight countdown")
-rt = flight()
-rt.execute("HOOKS.TakeTaxiNode(2) ON_TAXI = true DRIVER_TICK()")
-check("an unknown route counts up from zero",
-      rt.eval("TIMER_TEXT()") is not None
-      and "00:00" in str(rt.eval("TIMER_TEXT()")), str(rt.eval("TIMER_TEXT()")))
-rt.execute("NOW = NOW + 65 DRIVER_TICK()")
-check("and keeps counting up", "01:05" in str(rt.eval("TIMER_TEXT()")),
-      str(rt.eval("TIMER_TEXT()")))
-check("and says it is timing, not counting down",
-      "(timing)" in str(rt.eval("TIMER_TEXT()")), str(rt.eval("TIMER_TEXT()")))
-rt.execute("NOW = NOW + 10 ON_TAXI = false DRIVER_TICK()")
-check("the timer is hidden on landing", rt.eval("TIMER_TEXT()") is None)
-
-# Now the route is known, so the next one counts down.
-rt.execute("HOOKS.TakeTaxiNode(2) ON_TAXI = true DRIVER_TICK()")
-check("a known route counts down from the learned time",
-      "01:15" in str(rt.eval("TIMER_TEXT()")), str(rt.eval("TIMER_TEXT()")))
-check("and does not claim to be timing",
-      "(timing)" not in str(rt.eval("TIMER_TEXT()")), str(rt.eval("TIMER_TEXT()")))
-rt.execute("NOW = NOW + 60 DRIVER_TICK()")
-check("and ticks down", "00:15" in str(rt.eval("TIMER_TEXT()")),
-      str(rt.eval("TIMER_TEXT()")))
-# A route takes what it takes, so the clock must never tick past the arrival
-# it promised. It clamps at zero instead.
-rt.execute("NOW = NOW + 30 DRIVER_TICK()")
-check("it clamps at zero rather than running over",
-      "00:00" in str(rt.eval("TIMER_TEXT()")), str(rt.eval("TIMER_TEXT()")))
-check("and never shows an overrun",
-      "+" not in str(rt.eval("TIMER_TEXT()")), str(rt.eval("TIMER_TEXT()")))
-
-rt = flight('NS.baked["flightCountdown"] = false')
-rt.execute("HOOKS.TakeTaxiNode(2) ON_TAXI = true DRIVER_TICK()")
-check("the countdown can be switched off", rt.eval("TIMER_TEXT()") is None)
-rt.execute("NOW = NOW + 100 ON_TAXI = false DRIVER_TICK()")
-check("but the flight is still recorded",
-      rt.eval("next(ChairPlusDB.flights) ~= nil") is True)
-
-print("")
-print("Flight times as code")
-rt = flight()
-rt.execute("FLY(2, 150)")
-rt.execute('NODES[2].kind = "REACHABLE" NODES[3].kind = "REACHABLE"')
-rt.execute("FLY(3, 90)")
-rt.execute("EXPORTED, COUNT = NS.FlightExport()")
-exported = str(rt.eval("EXPORTED"))
-check("every learned route is exported", rt.eval("COUNT") == 2, exported)
-check("as a pasteable flightDefaults block",
-      exported.startswith("ns.flightDefaults = {") and exported.rstrip().endswith("}"),
-      exported)
-check("with the base time, not the boosted one", "150.0" in exported, exported)
-
-# It has to be Lua that actually loads, or "paste this into the file" is a lie.
-ok, err = lua.eval(
-    "function(s) local c, e = loadstring('local ns = {} ' .. s) "
-    "return c ~= nil, tostring(e) end")(exported)
-check("and it is valid Lua", ok is True, str(err))
-
-# Round trip: feed the export back in as the hardcoded list on a fresh profile.
-rt2 = flight("ChairPlusDB = nil")
-rt2.execute("NS.flightDefaults = { [\"A > B\"] = 123.0 }")
-rt2.execute("NS.ApplyAll()")
-check("hardcoded times seed a profile that has never flown",
-      rt2.eval('ChairPlusDB.flights["A > B"].base') == 123.0,
-      str(rt2.eval("ChairPlusDB.flights")))
-check("and are marked as never actually flown",
-      rt2.eval('ChairPlusDB.flights["A > B"].n') == 0)
-
-# A measured time outranks the list.
-rt3 = flight()
-rt3.execute("FLY(2, 150)")
-rt3.execute('NS.flightDefaults = { ["Stormwind, Elwynn > Ironforge, Dun Morogh"] = 999 }')
-rt3.execute("NS.ApplyAll()")
-check("seeding never overwrites a route already measured",
-      rt3.eval('ChairPlusDB.flights["Stormwind, Elwynn > Ironforge, Dun Morogh"].base')
-      == 150, str(rt3.eval('ChairPlusDB.flights["Stormwind, Elwynn > Ironforge, Dun Morogh"].base')))
-
-print("")
-print("Building the catalogue by paste")
-# The exported list pastes straight back in.
-rt4 = flight()
-rt4.execute("""
-ADDED, SKIPPED = NS.ImportFlightTimes([[
-ns.flightDefaults = {
-    ["Orgrimmar, Durotar > Thunder Bluff, Mulgore"] = 225.4,
-    ["Thunder Bluff, Mulgore > Crossroads, The Barrens"] = 158.5,
-}
-]])
-""")
-check("the exported shape imports", rt4.eval("ADDED") == 2, str(rt4.eval("ADDED")))
-check("with the right time",
-      rt4.eval('ChairPlusDB.flights["Orgrimmar, Durotar > Thunder Bluff, Mulgore"].base')
-      == 225.4)
-
-# So does a fragment lifted straight out of SavedVariables, braces and all.
-rt5 = flight()
-rt5.execute("""
-ADDED, SKIPPED = NS.ImportFlightTimes([[
-["flights"] = {
-["Thunder Bluff, Mulgore > Orgrimmar, Durotar"] = {
-["base"] = 207.12199999997,
-["n"] = 1,
-},
-]])
-""")
-check("a raw SavedVariables fragment imports", rt5.eval("ADDED") == 1,
-      str(rt5.eval("ADDED")))
-check("reading base out of the nested table",
-      abs(rt5.eval('ChairPlusDB.flights["Thunder Bluff, Mulgore > Orgrimmar, Durotar"].base')
-          - 207.122) < 0.001)
-
-# A measured time outranks a pasted one.
-rt6 = flight()
-rt6.execute("FLY(2, 150)")
-rt6.execute("""
-ADDED, SKIPPED = NS.ImportFlightTimes([[
-["Stormwind, Elwynn > Ironforge, Dun Morogh"] = 999,
-["Somewhere > Else"] = 60,
-]])
-""")
-check("a route already known is left alone", rt6.eval("SKIPPED") == 1,
-      str(rt6.eval("SKIPPED")))
-check("and keeps its measured time",
-      rt6.eval('ChairPlusDB.flights["Stormwind, Elwynn > Ironforge, Dun Morogh"].base')
-      == 150)
-check("while the new one is added", rt6.eval("ADDED") == 1)
-
-rt7 = flight()
-rt7.execute('BAD, WHY = NS.ImportFlightTimes("nothing useful in here at all")')
-check("text with no times in it is refused",
-      rt7.eval("BAD") is None and rt7.eval("WHY") is not None,
-      str(rt7.eval("WHY")))
-
-rt.execute('SlashCmdList["CHAIRPLUS"]("flights")')
-check("the command parks a copy in SavedVariables for reading off disk",
-      rt.eval("ChairPlusDB.flightsHint ~= nil") is True)
-
-print("")
-print("Flight timer placement")
-rt = flight()
-check("it sits near the top edge, clear of the zone text",
-      rt.eval('NS.Get("flightY")') == -30 and rt.eval('NS.Get("flightAnchor")') == "TOP",
-      str(rt.eval('NS.Get("flightY")')))
-check("locked by default", rt.eval('NS.IsEnabled("flightLocked")') is True)
-check("and hidden while not flying",
-      rt.eval("ChairPlusFlightTimer:IsShown()") is False)
-
-# Unlocked it has to be visible to be dragged -- it is otherwise only ever on
-# screen mid-flight, which is a poor moment to arrange the UI.
-rt.execute('SlashCmdList["CHAIRPLUS"]("flight unlock")')
-check("unlocking parks it on screen to drag",
-      rt.eval("ChairPlusFlightTimer:IsShown()") is True)
-check("showing a sample", "drag me" in str(rt.eval("TIMER_TEXT()") or ""),
-      str(rt.eval("TIMER_TEXT()")))
-check("and it takes the mouse", rt.eval('rawget(ChairPlusFlightTimer, "_mouse")')
-      is True)
-
-rt.execute('SlashCmdList["CHAIRPLUS"]("flight lock")')
-check("locking hides it again",
-      rt.eval("ChairPlusFlightTimer:IsShown()") is False)
-check("and stops it eating clicks",
-      rt.eval('rawget(ChairPlusFlightTimer, "_mouse")') is False)
-
-rt.execute('NS.SetMany({ flightAnchor = "CENTER", flightX = 40, flightY = 40 })')
-rt.execute('SlashCmdList["CHAIRPLUS"]("flight reset")')
-check("reset returns it to the top",
-      rt.eval('NS.Get("flightAnchor")') == "TOP" and rt.eval('NS.Get("flightY")') == -30,
-      str(rt.eval('NS.Get("flightAnchor")')))
-
-print("")
-print("Flight map tooltip")
-rt = flight()
-rt.execute("FLY(2, 150)")
-rt.execute("TOOLTIP_LINES = {} HOOKS.TaxiNodeOnButtonEnter({ slot = 2 })")
-lines = chr(10).join(str(v) for v in rt.eval("TOOLTIP_LINES").values())
-check("a known route shows its time on hover", "02:30" in lines, lines)
-
-rt.execute("TOOLTIP_LINES = {} HOOKS.TaxiNodeOnButtonEnter({ slot = 3 })")
-lines = chr(10).join(str(v) for v in rt.eval("TOOLTIP_LINES").values())
-check("an unknown route says so rather than nothing", "not yet known" in lines, lines)
-
-# Node 1 is the one we are standing on. There is no flight to it.
-rt.execute("TOOLTIP_LINES = {} HOOKS.TaxiNodeOnButtonEnter({ slot = 1 })")
-check("the origin node says nothing at all",
-      len(list(rt.eval("TOOLTIP_LINES").values())) == 0,
-      chr(10).join(str(v) for v in rt.eval("TOOLTIP_LINES").values()))
-
-rt = flight('NS.baked["flightTooltip"] = false')
-rt.execute("FLY(2, 150)")
-rt.execute("TOOLTIP_LINES = {} HOOKS.TaxiNodeOnButtonEnter({ slot = 2 })")
-check("the tooltip line can be switched off",
-      len(list(rt.eval("TOOLTIP_LINES").values())) == 0)
-
-print("")
 print("Auto gossip")
 
 def gossip(setup=""):
@@ -1749,7 +1104,7 @@ check("and the option switches it off", sel == [], str(sel))
 print("")
 print("Settings for the account")
 # ChairPlus settings and window positions are shared by every character, in
-# the account profile; learned flight times stay at the top of the table.
+# the account profile.
 CHARS = """
 PLAYER_GUID = "Player-1-A"
 function UnitGUID(u) if u == "player" then return PLAYER_GUID end return NPC_GUID end
@@ -1779,9 +1134,7 @@ rt.execute('AS("Player-1-B") NS.Profile().movers.CharacterFrame = { x = 5, y = 6
 check("window positions are shared too",
       rt.eval("NS.Profile().movers.CharacterFrame.x") == 5)
 
-rt.execute('ChairPlusDB.flights = { ["A > B"] = { base = 60 } } AS("Player-1-B")')
-check("learned flight times stay where they were",
-      rt.eval('ChairPlusDB.flights["A > B"].base') == 60)
+rt.execute('AS("Player-1-B")')
 
 # The day this changed: the fullest character profile becomes the account's
 # (this character's own on a tie), and the character profiles are left as
@@ -1861,10 +1214,7 @@ rt.execute('NS.OpenPanel("quests")')
 check("and are gone from the Plus page",
       rt.eval('SHOWN_BUTTON("Move display")') is False)
 
-# Plus-page controls: the minimap icon size. The flight times button is gone
-# (2026-09-25) -- the times are hardcoded now; /chair plus flights still shows them.
-check("there is no flight times button any more",
-      rt.eval('SHOWN_BUTTON("Flight times")') is None)
+# Plus-page controls: the minimap icon size.
 rt.execute('NS.OpenPanel("quests")')
 check("the minimap size slider is gone: the icon sits in the minimap ring now",
       rt.eval('SHOWN("Minimap icon size: 24")') is None)
@@ -4687,6 +4037,82 @@ LFGBrowseFrame:UpdateResultList()
 check("delisted players and groups and declined applications are always hidden; a pending one stays",
       rt.eval("SHOWN_IDS()") == "2,4", rt.eval("SHOWN_IDS()"))
 
+# Group type (the listing's playstyle): numbers in the finder's order, or
+# words; groups answer to it too, and a listing naming none is kept.
+rt, g = fresh()
+rt.execute(LFG_SETUP)
+rt.execute("""
+STYLES = { [1] = 2, [2] = 3, [3] = nil, [4] = 4, [5] = "Learning" }
+LISTINGS[5] = { numMembers = 3, player = { classFilename = "MAGE", level = 50, isDamage = true } }
+SEARCH = { 1, 2, 3, 4, 5 }
+C_LFGList.GetSearchResultInfo = function(id)
+    local l = LISTINGS[id] return l and { numMembers = l.numMembers, generalPlaystyle = STYLES[id] } end
+BOOT() NS.SetMany({ lfgFilters = true, lfgPlayersOnly = false })
+LFGBrowseFrame:UpdateResultList()
+""")
+check("nothing ticked: every group type shows", rt.eval("SHOWN_IDS()") == "1,2,3,4,5", rt.eval("SHOWN_IDS()"))
+rt.execute("NS.SetMany({ lfgGroupTypes = 'RELAXED' }) NS.LFGRefilter()")
+check("relaxed only (a listing naming no type stays)", rt.eval("SHOWN_IDS()") == "1,3", rt.eval("SHOWN_IDS()"))
+rt.execute("NS.SetMany({ lfgGroupTypes = 'CARRY,LEARNING' }) NS.LFGRefilter()")
+check("groups are filtered by type too, and a type given as a word is read",
+      rt.eval("SHOWN_IDS()") == "3,4,5", rt.eval("SHOWN_IDS()"))
+rt.execute("NS.SetMany({ lfgGroupTypes = 'COMPETITIVE' }) NS.LFGRefilter()")
+check("competitive", rt.eval("SHOWN_IDS()") == "2,3", rt.eval("SHOWN_IDS()"))
+rt.execute("""
+for _, f in ipairs(FRAMES) do
+    local l = rawget(f, "labelText")
+    if l and rawget(l, "_text") == "Carry offered" and rawget(f, "_scripts") then
+        rawset(f, "GetChecked", function() return true end)
+        rawget(f, "_scripts").OnClick(f)
+    end
+end
+""")
+check("ticking the Carry offered checkbox adds it (group type)",
+      sorted(g.NS.Get("lfgGroupTypes").split(",")) == ["CARRY", "COMPETITIVE"], g.NS.Get("lfgGroupTypes"))
+
+# As a tank or healer, groups that already have one are no use to you.
+# 10: a tank by member counts. 11: a healer by counts. 12: a tank by the
+# member's assigned role. 13: a member listed as tank and damage fills
+# nothing. 14: TANK_REMAINING = 0. 1: a solo player, never hidden by this.
+rt, g = fresh()
+rt.execute(LFG_SETUP)
+rt.execute("""
+MY = { tank = true, healer = false, dps = false }
+C_LFGList.GetRoles = function() return MY end
+COUNTS = {
+    [10] = { TANK = 1, HEALER = 0, DAMAGER = 2 },
+    [11] = { TANK = 0, HEALER = 1, DAMAGER = 2 },
+    [14] = { TANK_REMAINING = 0, HEALER_REMAINING = 1 },
+}
+MEMBERS = {
+    [12] = { { classFilename = "ROGUE", isDamage = true }, { classFilename = "WARRIOR", assignedRole = "TANK" } },
+    [13] = { { classFilename = "ROGUE", isDamage = true },
+             { classFilename = "WARRIOR", lfgRoles = { tank = true, healer = false, dps = true } } },
+}
+for _, id in ipairs({ 10, 11, 12, 13, 14 }) do LISTINGS[id] = { numMembers = 3, player = { classFilename = "MAGE", isDamage = true } } end
+C_LFGList.GetSearchResultMemberCounts = function(id) return COUNTS[id] end
+C_LFGList.GetSearchResultPlayerInfo = function(id, i)
+    if MEMBERS[id] then return MEMBERS[id][i or 1] end
+    local l = LISTINGS[id] return l and l.player
+end
+SEARCH = { 1, 10, 11, 12, 13, 14 }
+BOOT() NS.SetMany({ lfgFilters = true, lfgPlayersOnly = false })
+LFGBrowseFrame:UpdateResultList()
+""")
+check("as a tank, groups that have a tank are hidden (counts, assigned role, none remaining)",
+      rt.eval("SHOWN_IDS()") == "1,11,13", rt.eval("SHOWN_IDS()"))
+rt.execute("MY = { tank = false, healer = true, dps = false } NS.LFGRefilter()")
+check("as a healer, groups that have a healer are hidden (one still needing a healer stays)",
+      rt.eval("SHOWN_IDS()") == "1,10,12,13,14", rt.eval("SHOWN_IDS()"))
+rt.execute("MY = { tank = true, healer = true, dps = false } NS.LFGRefilter()")
+check("as tank and healer, only a group with both filled would go", rt.eval("SHOWN_IDS()") == "1,10,11,12,13,14",
+      rt.eval("SHOWN_IDS()"))
+rt.execute("MY = { tank = true, healer = false, dps = true } NS.LFGRefilter()")
+check("ticking damage as well keeps every group", rt.eval("SHOWN_IDS()") == "1,10,11,12,13,14",
+      rt.eval("SHOWN_IDS()"))
+rt.execute("MY = { tank = true, healer = false, dps = false } NS.Set('lfgHideFilled', false) NS.LFGRefilter()")
+check("and the setting switches it off", rt.eval("SHOWN_IDS()") == "1,10,11,12,13,14", rt.eval("SHOWN_IDS()"))
+
 print()
 print("\nOSD session, speed, pet, mail and social")
 rt, g = fresh()
@@ -6113,6 +5539,173 @@ for start, want, label in (("DAMAGER", "DAMAGER", "a role already set is kept"),
                .replace('ChairPlusDB = { settings = {} }', ''))
     rt.execute('RUN_TIMERS(3)')
     check("logged in while grouped: " + label, rt.eval("MY_ROLE") == want, rt.eval("MY_ROLE"))
+
+
+print("\nKeeping the game's XP bar")
+rt, g = fresh()
+rt.execute("""
+function InCombatLockdown() return false end
+function hooksecurefunc(obj, name, fn)
+    if type(obj) == "string" then obj, name, fn = _G, obj, name end
+    local original = obj[name]
+    rawset(obj, name, function(...)
+        local a, b, c = original(...)
+        fn(...)
+        return a, b, c
+    end)
+end
+MainStatusTrackingBarContainer = CreateFrame("Frame", "MainStatusTrackingBarContainer", UIParent)
+SecondaryStatusTrackingBarContainer = CreateFrame("Frame", "SecondaryStatusTrackingBarContainer", UIParent)
+MainMenuExpBar = CreateFrame("Frame", "MainMenuExpBar", UIParent)
+ReputationWatchBar = CreateFrame("Frame", "ReputationWatchBar", UIParent)
+XP_CHILD = CreateFrame("StatusBar", nil, MainStatusTrackingBarContainer)
+rawset(MainStatusTrackingBarContainer, "GetChildren", function() return XP_CHILD end)
+rawset(XP_CHILD, "IsMouseEnabled", function(self) return rawget(self, "_mouse") ~= false end)
+BOOT()
+""")
+check("off by default", rt.eval("NS.IsEnabled('hideStatusBarsKeepXP')") is False)
+rt.execute('NS.Set("hideStatusBars", true)')
+check("hiding hides the XP bar too, as before",
+      rt.eval("MainStatusTrackingBarContainer:GetAlpha() == 0 and MainMenuExpBar:GetAlpha() == 0") is True
+      and rt.eval("rawget(XP_CHILD, '_mouse')") is False)
+rt.execute('NS.Set("hideStatusBarsKeepXP", true)')
+check("Keep the XP bar brings the XP bar back, mouse and all",
+      rt.eval("MainStatusTrackingBarContainer:GetAlpha() == 1 and MainMenuExpBar:GetAlpha() == 1") is True
+      and rt.eval("rawget(XP_CHILD, '_mouse')") is True)
+check("while status bar 2 and the reputation bar stay hidden",
+      rt.eval("SecondaryStatusTrackingBarContainer:GetAlpha() == 0 and ReputationWatchBar:GetAlpha() == 0") is True)
+rt.execute('MainStatusTrackingBarContainer:SetAlpha(1) SecondaryStatusTrackingBarContainer:SetAlpha(1) RUN_TIMERS(3)')
+check("the client showing the bars again only re-hides status bar 2",
+      rt.eval("MainStatusTrackingBarContainer:GetAlpha()") == 1
+      and rt.eval("SecondaryStatusTrackingBarContainer:GetAlpha()") == 0)
+rt.execute('NS.Set("hideStatusBarsKeepXP", false)')
+check("unticked again, the XP bar hides again", rt.eval("MainStatusTrackingBarContainer:GetAlpha()") == 0)
+rt.execute('NS.Set("hideStatusBarsKeepXP", true) NS.Set("hideStatusBars", false)')
+check("and with hiding off, every bar shows",
+      rt.eval("SecondaryStatusTrackingBarContainer:GetAlpha() == 1 and MainStatusTrackingBarContainer:GetAlpha() == 1") is True)
+check("the option sits under Hide game XP bars",
+      rt.eval("""(function() for _, r in ipairs(NS.ROWS or {}) do
+          if r.key == "hideStatusBarsKeepXP" then return r.tab == "osd" and r.sub == "hideStatusBars" end end
+          return "no ROWS" end)()""") in (True, "no ROWS"))
+check("no error from the module", rt.eval("NS.modules.hideStatusBars.broken") is None)
+
+print("\nGroup type when listing")
+PLAYSTYLE_SETUP = r'''
+function hooksecurefunc(obj, name, fn)
+    if type(obj) == "string" then obj, name, fn = _G, obj, name end
+    local original = obj[name]
+    rawset(obj, name, function(...)
+        local a, b, c = original(...)
+        fn(...)
+        return a, b, c
+    end)
+end
+function UnitGUID(u) return "Player-1-0001" end
+-- Frames with real methods, which the page search needs.
+function FAKE(kind, parent, text)
+    local f = { _shown = true, _parent = parent, _kind = kind or "Frame", _hooks = {}, _text = text }
+    function f:GetObjectType() return self._kind end
+    function f:IsVisible() return self._shown and (self._parent == nil or self._parent:IsVisible()) end
+    function f:GetParent() return self._parent end
+    function f:GetChildren() end
+    function f:GetText() return self._text end
+    function f:HookScript(s, fn) self._hooks[s] = self._hooks[s] or {} table.insert(self._hooks[s], fn) end
+    function f:SHOW() self._shown = true for _, fn in ipairs(self._hooks.OnShow or {}) do fn(self) end end
+    function f:HIDE() self._shown = false for _, fn in ipairs(self._hooks.OnHide or {}) do fn(self) end end
+    return f
+end
+Enum = { LFGEntryGeneralPlaystyle = { None = 0, Learning = 1, FunRelaxed = 2, FunSerious = 3, Expert = 4 } }
+ACTIVE = false
+C_LFGList = { HasActiveEntryInfo = function() return ACTIVE end }
+'''
+# The retail-style page: a generalPlaystyle field and a playstyle dropdown.
+rt, g = fresh()
+rt.execute(PLAYSTYLE_SETUP + r'''
+LFGListingFrame = FAKE("Frame")
+LFGListingFrame._shown = false
+LFGListingFrame.generalPlaystyle = 0
+GEN = 0
+LFGListingFrame.PlayStyleDropdown = FAKE("DropdownButton", LFGListingFrame)
+LFGListingFrame.PlayStyleDropdown.GenerateMenu = function() GEN = GEN + 1 end
+function LFGListingFrame:SetCategorySelection(id) self.generalPlaystyle = 0 end
+function LFGListingFrame:UpdateFrameView() end
+ChairPlusDB = { settings = {} }
+BOOT()
+''')
+check("off by default", rt.eval("NS.IsEnabled('autoPlaystyle')") is False)
+rt.execute('NS.PlaystyleSet("COMPETITIVE") LFGListingFrame:SHOW() RUN_TIMERS(2)')
+check("off: the page is left alone", rt.eval("LFGListingFrame.generalPlaystyle") == 0)
+rt.execute('LFGListingFrame:HIDE() NS.Set("autoPlaystyle", true) RUN_TIMERS(2)')
+check("the group type is kept per character",
+      rt.eval("NS.Profile().playstyleByChar['guid:Player-1-0001']") == "COMPETITIVE"
+      and rt.eval("NS.PlaystyleGet()") == "COMPETITIVE")
+rt.execute('LFGListingFrame:SHOW() RUN_TIMERS(2)')
+check("opening the listing page sets it", rt.eval("LFGListingFrame.generalPlaystyle") == 3)
+check("and redraws the dropdown", rt.eval("GEN") >= 1)
+rt.execute('LFGListingFrame.generalPlaystyle = 2 LFGListingFrame:UpdateFrameView() RUN_TIMERS(2)')
+check("one you pick yourself stands", rt.eval("LFGListingFrame.generalPlaystyle") == 2)
+rt.execute('LFGListingFrame:SetCategorySelection(5) RUN_TIMERS(2)')
+check("a page that clears it gets it back", rt.eval("LFGListingFrame.generalPlaystyle") == 3)
+rt.execute('LFGListingFrame.generalPlaystyle = 2 LFGListingFrame:HIDE() LFGListingFrame:SHOW() RUN_TIMERS(2)')
+check("each new opening starts at the pick again", rt.eval("LFGListingFrame.generalPlaystyle") == 3)
+rt.execute('LFGListingFrame:HIDE() ACTIVE = true LFGListingFrame.generalPlaystyle = 1 LFGListingFrame:SHOW() RUN_TIMERS(2)')
+check("a listing already up keeps its own type", rt.eval("LFGListingFrame.generalPlaystyle") == 1)
+rt.execute('LFGListingFrame:HIDE() ACTIVE = false NS.PlaystyleSet("NONE") LFGListingFrame.generalPlaystyle = 0 LFGListingFrame:SHOW() RUN_TIMERS(2)')
+check("none picked: nothing is set", rt.eval("LFGListingFrame.generalPlaystyle") == 0
+      and rt.eval("NS.Profile().playstyleByChar['guid:Player-1-0001']") is None)
+rt.execute('NS.PlaystyleSet("CARRY") RUN_TIMERS(2)')
+check("picked with the page open, it takes effect there", rt.eval("LFGListingFrame.generalPlaystyle") == 4)
+check("no error from the module", rt.eval("NS.modules.autoPlaystyle.broken") is None)
+rt.execute("PRINTED = {} local old = NS.Print NS.Print = function(...) table.insert(PRINTED, table.concat({...}, ' ')) end NS.ProbePlaystyle() NS.Print = old")
+check("the probe runs", "Carry offered" in (rt.eval("PRINTED[1]") or ""), rt.eval("PRINTED[1]"))
+check("the probe names the field and the dropdown",
+      any("LFGListingFrame.PlayStyleDropdown" in (rt.eval(f"PRINTED[{i}]") or "") for i in range(1, 12)))
+
+# Retail's entry creation frame: its own setter is used.
+rt, g = fresh()
+rt.execute(PLAYSTYLE_SETUP + r'''
+LFGListFrame = FAKE("Frame")
+LFGListFrame.EntryCreation = FAKE("Frame", LFGListFrame)
+LFGListFrame.EntryCreation.generalPlaystyle = 0
+RETAIL = {}
+function LFGListEntryCreation_OnPlayStyleSelectedInternal(self, n) table.insert(RETAIL, n) self.generalPlaystyle = n end
+ChairPlusDB = { settings = {} }
+BOOT()
+NS.Set("autoPlaystyle", true) NS.PlaystyleSet("LEARNING")
+LFGListFrame.EntryCreation:SHOW() RUN_TIMERS(2)
+''')
+check("retail's entry creation page: set through its own setter",
+      rt.eval("RETAIL[1]") == 1 and rt.eval("LFGListFrame.EntryCreation.generalPlaystyle") == 1)
+
+# A page made of radio buttons: the matching one is clicked, once.
+rt, g = fresh()
+rt.execute(PLAYSTYLE_SETUP + r'''
+LFGListingFrame = FAKE("Frame")
+LFGListingFrame._shown = false
+LFGListingFrame.PlaystyleButtons = FAKE("Frame", LFGListingFrame)
+CLICKS = {}
+for _, name in ipairs({ "Learning", "Relaxed", "Competitive", "Carry Offered" }) do
+    local b = FAKE("CheckButton", LFGListingFrame.PlaystyleButtons, name)
+    function b:Click() table.insert(CLICKS, self._text) for _, o in pairs(LFGListingFrame.PlaystyleButtons) do
+        if type(o) == "table" and o.SetChecked then o:SetChecked(o == self) end end end
+    function b:SetChecked(on) self._checked = on end
+    function b:GetChecked() return self._checked end
+    LFGListingFrame.PlaystyleButtons[name:gsub(" ", "")] = b
+end
+function LFGListingFrame:UpdateFrameView() end
+ChairPlusDB = { settings = {} }
+BOOT()
+NS.Set("autoPlaystyle", true) NS.PlaystyleSet("CARRY")
+LFGListingFrame:SHOW() RUN_TIMERS(2)
+''')
+check("radio buttons: the matching one is clicked", rt.eval("CLICKS[1]") == "Carry Offered")
+rt.execute('LFGListingFrame.PlaystyleButtons.Relaxed:Click() LFGListingFrame:UpdateFrameView() RUN_TIMERS(2)')
+check("and one clicked yourself afterwards stands",
+      rt.eval("#CLICKS") == 2 and rt.eval("CLICKS[2]") == "Relaxed")
+check("the option sits under the group role",
+      rt.eval("""(function() for _, r in ipairs(NS.ROWS or {}) do
+          if r.choice == "autoPlaystyleChoice" then return r.tab == "groups" and r.sub == "autoPlaystyle" end end
+          return "no ROWS" end)()""") in (True, "no ROWS"))
 
 
 if failures:

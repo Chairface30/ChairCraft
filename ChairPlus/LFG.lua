@@ -34,6 +34,21 @@ local CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST",
                   "SHAMAN", "MAGE", "WARLOCK", "DRUID" }
 local ROLES = { { value = "TANK", text = "Tank" }, { value = "HEALER", text = "Healer" },
                 { value = "DAMAGER", text = "Damage" } }
+local GROUP_TYPES = { { value = "RELAXED", text = "Relaxed" }, { value = "COMPETITIVE", text = "Competitive" },
+                      { value = "CARRY", text = "Carry offered" }, { value = "LEARNING", text = "Learning" } }
+
+-- The filter's name for a listing's group type (its playstyle), from the
+-- number the finder stores or any of the words it might give instead. The
+-- numbers are the group finder's own order: 1 Learning, 2 Relaxed,
+-- 3 Competitive, 4 Carry Offered (Enum.LFGEntryGeneralPlaystyle's Learning,
+-- FunRelaxed, FunSerious, Expert).
+local GROUP_TYPE_NUMBERS = { "LEARNING", "RELAXED", "COMPETITIVE", "CARRY" }
+local GROUP_TYPE_NAMES = {
+    LEARNING = "LEARNING", PROGRESSION = "LEARNING", STANDARD = "LEARNING",
+    RELAXED = "RELAXED", FUNRELAXED = "RELAXED", CASUAL = "RELAXED",
+    COMPETITIVE = "COMPETITIVE", FUNSERIOUS = "COMPETITIVE", HARDCORE = "COMPETITIVE",
+    CARRY = "CARRY", CARRYOFFERED = "CARRY", EXPERT = "CARRY",
+}
 
 -------------------------------------------------------------------------------
 -- Reading a listing
@@ -92,6 +107,24 @@ local function AddRoles(into, t)
     end
 end
 
+local function GroupTypeName(value)
+    local n = type(value) == "number" and value or nil
+    if n then return GROUP_TYPE_NUMBERS[n] end
+    local text = Upper(value)
+    if not text then return nil end
+    local n2 = tonumber(text)
+    if n2 then return GROUP_TYPE_NUMBERS[n2] end
+    return GROUP_TYPE_NAMES[(text:gsub("[^%a]", ""))]
+end
+
+-- The group type from whichever field this build keeps it in. 0, "None" and
+-- missing all mean the listing did not say.
+local function GroupType(t)
+    if type(t) ~= "table" then return nil end
+    return GroupTypeName(t.generalPlaystyle) or GroupTypeName(t.playstyle)
+        or GroupTypeName(t.playStyle) or GroupTypeName(t.playstyleString)
+end
+
 -- What your application to a listing has come to, for the ones the finder
 -- grays out: declined (for any reason), timed out, failed, or an invite you
 -- turned down. A listing still open to you is none of these.
@@ -101,7 +134,8 @@ local GRAYED_STATUS = {
 }
 
 -- One listing's player: { members, class, level, roles = { TANK = true, ... },
--- grayed = why the finder grays it out, or nil }.
+-- groupType = "RELAXED" and the like or nil, grayed = why the finder grays it
+-- out, or nil }.
 function ns.LFGPlayer(resultID)
     local list = List()
     if not list or not resultID then return nil end
@@ -112,6 +146,7 @@ function ns.LFGPlayer(resultID)
         if info.isDelisted then out.grayed = "delisted" end
         out.class = Upper(info.leaderClassFilename or info.classFilename)
         out.level = ns.Num(info.leaderLevel or info.level)
+        out.groupType = GroupType(info)
     end
 
     local player = Call(list.GetSearchResultPlayerInfo, resultID, 1)
@@ -119,6 +154,7 @@ function ns.LFGPlayer(resultID)
     if type(player) == "table" then
         out.class = Upper(player.classFilename or player.class or player.className) or out.class
         out.level = ns.Num(player.level) or out.level
+        out.groupType = out.groupType or GroupType(player)
         if player.isTank then out.roles.TANK = true end
         if player.isHealer then out.roles.HEALER = true end
         if player.isDamage or player.isDPS or player.isDamager then out.roles.DAMAGER = true end
@@ -182,14 +218,94 @@ function ns.LFGToggle(key, value, on)
     ns.Set(key, table.concat(list, ","))
 end
 
+-- The roles you are offering: the ones ticked in the group finder, else the
+-- role you have in your group, else Classic's GetLFGRoles. A set like
+-- { TANK = true, DAMAGER = true }, empty if none of them says.
+function ns.LFGMyRoles()
+    local out = {}
+    local list = List()
+    local roles = list and Call(list.GetRoles)
+    if type(roles) == "table" then AddRoles(out, roles) end
+    if not next(out) then
+        local assigned = RoleName(Call(_G.UnitGroupRolesAssigned, "player"))
+        if assigned then out[assigned] = true end
+    end
+    if not next(out) and type(_G.GetLFGRoles) == "function" then
+        local ok, _, tank, healer, dps = pcall(_G.GetLFGRoles)
+        if ok then
+            if ns.Bool(tank) then out.TANK = true end
+            if ns.Bool(healer) then out.HEALER = true end
+            if ns.Bool(dps) then out.DAMAGER = true end
+        end
+    end
+    return out
+end
+
+-- The tank and healer spots a group already has filled: { TANK = true, ... }.
+-- The member counts say it outright when the finder gives them (TANK = 1, or
+-- TANK_REMAINING = 0). Failing that, each member is looked at: a member counts
+-- for the role assigned to them, or for tank or healer when that is the only
+-- role they listed. A warrior down as tank and damage might be either, so
+-- they fill nothing.
+function ns.LFGFilledRoles(resultID, members)
+    local filled = {}
+    local list = List()
+    if not list or not resultID then return filled end
+    local counts = Call(list.GetSearchResultMemberCounts, resultID)
+    if type(counts) == "table" then
+        for _, role in ipairs({ "TANK", "HEALER" }) do
+            local remaining = ns.Num(counts[role .. "_REMAINING"])
+            if (ns.Num(counts[role]) or 0) > 0 or remaining == 0 then filled[role] = true end
+        end
+        -- Lower-case keys, as the Classic Era finder spells its roles.
+        if (ns.Num(counts.tank) or 0) > 0 then filled.TANK = true end
+        if (ns.Num(counts.healer) or 0) > 0 then filled.HEALER = true end
+    end
+    for i = 1, members or 0 do
+        local member = Call(list.GetSearchResultPlayerInfo, resultID, i)
+        if type(member) == "table" then
+            local assigned = RoleName(member.assignedRole or member.role)
+            if assigned then
+                filled[assigned] = true
+            else
+                local listed = {}
+                if member.isTank then listed.TANK = true end
+                if member.isHealer then listed.HEALER = true end
+                if member.isDamage or member.isDPS or member.isDamager then listed.DAMAGER = true end
+                AddRoles(listed, member.lfgRoles)
+                AddRoles(listed, member.roles)
+                local only, n = nil, 0
+                for role in pairs(listed) do only, n = role, n + 1 end
+                if n == 1 then filled[only] = true end
+            end
+        end
+    end
+    filled.DAMAGER = nil
+    return filled
+end
+
 local function Filters()
     return {
         classes = Set("lfgClasses"),
         roles = Set("lfgRoles"),
+        groupTypes = Set("lfgGroupTypes"),
         min = ns.Num(ns.Get("lfgMinLevel")) or 0,
         max = ns.Num(ns.Get("lfgMaxLevel")) or 0,
         playersOnly = ns.Get("lfgPlayersOnly") and true or false,
+        hideFilled = ns.Get("lfgHideFilled") and true or false,
     }
+end
+
+-- Whether a group has no use for you: you offer tank or healer, not damage,
+-- and every one of those spots is taken. Offering damage as well keeps it,
+-- since you could still go as damage.
+local function GroupHasNoSpot(resultID, members, mine)
+    if mine.DAMAGER or not (mine.TANK or mine.HEALER) then return false end
+    local filled = ns.LFGFilledRoles(resultID, members)
+    for role in pairs(mine) do
+        if not filled[role] then return false end
+    end
+    return true
 end
 
 -- Whether a listing stays in the list under the current filters.
@@ -200,10 +316,16 @@ function ns.LFGKeep(resultID)
     -- Grayed out is always hidden, groups and players alike: there is
     -- nothing to be done with one but look at it.
     if p.grayed then return false end
+    -- Group type is the one filter groups answer to as well as players. A
+    -- listing that names no type is kept, as a player with no roles is.
+    if f.groupTypes and p.groupType and not f.groupTypes[p.groupType] then return false end
     local solo = (p.members or 1) <= 1
     if not solo then
-        -- Groups are not what these filters read; they stay unless hidden.
-        return not f.playersOnly
+        -- The player filters do not read groups; they stay unless hidden,
+        -- or unless they already have the tank or healer you would be.
+        if f.playersOnly then return false end
+        if f.hideFilled and GroupHasNoSpot(resultID, p.members, ns.LFGMyRoles()) then return false end
+        return true
     end
     if f.classes and p.class and not f.classes[p.class] then return false end
     if f.roles and next(p.roles) then
@@ -403,6 +525,9 @@ local function BuildPanel(browse)
     used, show = Checks(panel, y, "Role", ROLES, "lfgRoles")
     shows[#shows + 1] = show
     y = y - used - 6
+    used, show = Checks(panel, y, "Group type", GROUP_TYPES, "lfgGroupTypes")
+    shows[#shows + 1] = show
+    y = y - used - 6
 
     local levelTitle = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     levelTitle:SetPoint("TOPLEFT", 10, y)
@@ -414,21 +539,40 @@ local function BuildPanel(browse)
     shows[#shows + 1] = LevelBox(panel, 74, y - 14, "lfgMaxLevel")
     y = y - 42
 
-    local okC, check = pcall(CreateFrame, "CheckButton", nil, panel, "UICheckButtonTemplate")
-    if not okC or not check then check = CreateFrame("CheckButton", nil, panel) end
-    check:SetSize(22, 22)
-    check:SetPoint("TOPLEFT", 8, y)
-    check:SetScript("OnClick", function(self)
-        ns.Set("lfgPlayersOnly", self:GetChecked() and true or false)
-        ns.LFGRefilter()
-    end)
-    local checkLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    checkLabel:SetPoint("LEFT", check, "RIGHT", 2, 0)
-    checkLabel:SetText("Players only (hide groups)")
-    shows[#shows + 1] = function() check:SetChecked(ns.IsEnabled("lfgPlayersOnly")) end
+    -- One on/off setting as a checkbox on its own line.
+    local function Toggle(key, text, tip)
+        local check = CheckBox(panel, 8, y, text)
+        check:SetScript("OnClick", function(self)
+            ns.Set(key, self:GetChecked() and true or false)
+            ns.LFGRefilter()
+        end)
+        if tip then
+            check:SetScript("OnEnter", function(self)
+                local gt = _G.GameTooltip
+                if not gt then return end
+                pcall(function()
+                    gt:SetOwner(self, "ANCHOR_RIGHT")
+                    gt:AddLine(text)
+                    gt:AddLine(tip, 1, 1, 1, true)
+                    gt:Show()
+                end)
+            end)
+            check:SetScript("OnLeave", function()
+                if _G.GameTooltip then pcall(_G.GameTooltip.Hide, _G.GameTooltip) end
+            end)
+        end
+        shows[#shows + 1] = function() check:SetChecked(ns.IsEnabled(key)) end
+        y = y - 20
+    end
+    Toggle("lfgPlayersOnly", "Players only (hide groups)")
+    Toggle("lfgHideFilled", "Hide groups with my role",
+        "Signed up as a tank, groups that already have a tank are hidden; as a healer, " ..
+        "groups that already have a healer. Your roles are the ones ticked in the group " ..
+        "finder. If you also ticked damage, groups stay, since you could go as damage.")
+    y = y + 20
 
     local clear = Button(panel, 60, "Clear", function()
-        ns.SetMany({ lfgClasses = "", lfgRoles = "", lfgMinLevel = 0, lfgMaxLevel = 0 })
+        ns.SetMany({ lfgClasses = "", lfgRoles = "", lfgGroupTypes = "", lfgMinLevel = 0, lfgMaxLevel = 0 })
         for _, show in ipairs(shows) do show() end
         ns.LFGRefilter()
     end)
@@ -505,7 +649,7 @@ local function BuildToggle(browse)
         pcall(function()
             tip:SetOwner(self, "ANCHOR_RIGHT")
             tip:AddLine("Player filters")
-            tip:AddLine("Filter the players listed by class, role and level.", 1, 1, 1, true)
+            tip:AddLine("Filter the players listed by class, role and level, and players and groups by group type.", 1, 1, 1, true)
             tip:Show()
         end)
     end)
@@ -534,7 +678,7 @@ local driver
 
 ns.RegisterModule("lfgFilters", {
     title = "Group finder player filters",
-    desc = "Filter the group finder's Browse list of players by class, role and level.",
+    desc = "Filter the group finder's Browse list of players by class, role and level, and by group type (relaxed, competitive, carry offered, learning).",
     Apply = function(enabled)
         if not driver then
             driver = CreateFrame("Frame")
@@ -577,6 +721,29 @@ function ns.LFGProbeListing()
     local list = List()
     local results = list and Call(list.GetSearchResults)
     if type(results) ~= "table" then return end
+    local function Keys(t)
+        local r = {}
+        for k in pairs(t) do r[#r + 1] = k end
+        table.sort(r)
+        return #r > 0 and table.concat(r, "/") or "none"
+    end
+    print("  your roles: " .. Keys(ns.LFGMyRoles()))
+    for _, id in ipairs(results) do
+        local info = Call(list.GetSearchResultInfo, id)
+        local members = type(info) == "table" and ns.Num(info.numMembers) or 0
+        if members > 1 then
+            print(string.format("  first group (%d members): member counts %s; filled read as %s",
+                members, (function()
+                    local counts = Call(list.GetSearchResultMemberCounts, id)
+                    if type(counts) ~= "table" then return tostring(counts) end
+                    local parts = {}
+                    for k, v in pairs(counts) do parts[#parts + 1] = tostring(k) .. "=" .. tostring(v) end
+                    table.sort(parts)
+                    return "{" .. table.concat(parts, ",") .. "}"
+                end)(), Keys(ns.LFGFilledRoles(id, members))))
+            break
+        end
+    end
     for _, id in ipairs(results) do
         local info = Call(list.GetSearchResultInfo, id)
         if type(info) == "table" and (ns.Num(info.numMembers) or 0) <= 1 then
@@ -607,9 +774,10 @@ function ns.LFGProbeListing()
             dump("its player info", Call(list.GetSearchResultPlayerInfo, id, 1))
             dump("its member counts", Call(list.GetSearchResultMemberCounts, id))
             local p = ns.LFGPlayer(id)
-            print(string.format("  read as: class=%s level=%s grayed=%s roles=%s",
+            print(string.format("  read as: class=%s level=%s grayed=%s roles=%s type=%s",
                 tostring(p.class), tostring(p.level), tostring(p.grayed),
-                (function() local r = {} for k in pairs(p.roles) do r[#r + 1] = k end return table.concat(r, "/") end)()))
+                (function() local r = {} for k in pairs(p.roles) do r[#r + 1] = k end return table.concat(r, "/") end)(),
+                tostring(p.groupType)))
             return
         end
     end

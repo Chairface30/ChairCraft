@@ -46,8 +46,6 @@ FILES = {
     "ChairPlus/Gossip.lua",
     "ChairPlus/Vendor.lua",
     "ChairPlus/Loot.lua",
-    "ChairPlus/FlightData.lua",
-    "ChairPlus/Flight.lua",
     "ChairPlus/Camera.lua",
     "ChairPlus/Arrow.lua",
     "ChairPlus/Threat.lua",
@@ -89,7 +87,7 @@ def boot(setup=""):
 # to come with them switched on -- which is also the ordinary case of a player
 # whose saved file the client handed back.
 FEATURES_ON = ("ChairPlusDB = { settings = { osd = true, quests = true, autoGossip = true,"
-               " sellJunk = true, repairGear = true, fasterLoot = true, flight = true,"
+               " sellJunk = true, repairGear = true, fasterLoot = true,"
                " maxCameraZoom = true } }")
 
 print("A fresh install does nothing until asked")

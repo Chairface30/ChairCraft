@@ -53,6 +53,7 @@ ns.defaults = {
     osdCooldowns        = false,     -- profession cooldowns ready, every character
     osdBrokers          = "",        -- other addons' feeds that are on, by key
     hideStatusBars      = false,     -- hide the game's XP bar and status bar 2
+    hideStatusBarsKeepXP = false,    -- ... but leave the XP bar itself showing
     formAltBar          = false,     -- druids: alternate resource bar only in Bear/Cat Form (FormBar.lua)
     bagSortLeft         = false,     -- the combined backpack's sort button on the left (Movers.lua)
     queuedCost          = false,     -- queued Heroic Strike etc.: its cost lit on the resource bar (QueuedCost.lua)
@@ -97,21 +98,7 @@ ns.defaults = {
     -- Loot
     fasterLoot          = false,
     fasterLootDelay     = 0.3,      -- a safe floor; 0.1 is faster
-
-    -- Flight paths
-    flight              = false,
-    flightCountdown     = true,      -- the big clock while in the air
-    flightTooltip       = true,      -- the time on a flight map node
-    flightSummary       = false,    -- report the time in chat on landing
-    flightFontSize      = 32,
-    flightLocked        = true,     -- click-through until unlocked to move it
-    flightAnchor        = "TOP",
-    flightRelAnchor     = "TOP",
-    flightX             = 0,
-    -- Near the top edge with a margin. It used to sit at -180, which is where
-    -- the zone name arrives -- a large clock and a zone change sharing a line
-    -- is the one moment you cannot read either.
-    flightY             = -30,
+    skipBindConfirm     = false,    -- yes to the Bind on Pickup question on rolls and loot (Loot.lua)
 
     -- Camera
     maxCameraZoom       = false,
@@ -155,6 +142,7 @@ ns.defaults = {
     keywordInvite       = false,    -- invite players who send a keyword
     keywordInviteWords  = "inv,invite", -- the keywords, comma separated
     autoRole            = false,    -- set this character's role on joining a group (Role.lua)
+    autoPlaystyle       = false,    -- preselect this character's group type when listing (Playstyle.lua)
     restock             = false,    -- buy back your consumables at merchants
     restockList         = "",       -- "itemID:count,..." per character
     restockSummary      = true,     -- say in chat what was bought
@@ -177,9 +165,11 @@ ns.defaults = {
     lfgFilters          = false,
     lfgClasses          = "",       -- ticked classes, "MAGE,PRIEST"; none: any
     lfgRoles            = "",       -- ticked roles, "TANK,HEALER"; none: any
+    lfgGroupTypes       = "",       -- ticked group types, "RELAXED,CARRY"; none: any
     lfgMinLevel         = 0,        -- 0: no lower bound
     lfgMaxLevel         = 0,        -- 0: no upper bound
     lfgPlayersOnly      = true,     -- hide groups, leaving the individuals
+    lfgHideFilled       = true,     -- as tank or healer, hide groups that have one
     lfgPanelOpen        = false,    -- the filter panel flown out beside the finder
 
     -- Waypoint arrow: top centre, pointing at the tracked quest or the map pin
@@ -329,8 +319,8 @@ end
 -- keyed by player GUID; those profiles are left in the file untouched when the
 -- account profile is first made from one of them (see AdoptAccountProfile), so
 -- nothing anyone set up is thrown away, and the Home page can still copy one
--- across. What was learned rather than chosen -- flight times, the flight
--- speed factor -- stays at the top of ChairPlusDB as before.
+-- across. What was learned rather than chosen -- cooldowns, for one -- stays
+-- at the top of ChairPlusDB as before.
 --
 -- Before profiles, settings were shared in ChairPlusDB.settings and .movers.
 -- Those still count as the starting point when there is nothing else.
@@ -346,7 +336,7 @@ local function DeepCopy(value)
 end
 
 -- This character, for what is still kept per character (ChairTracker's bars
--- and factions, the in-flight note): "guid:" and the GUID, nil until the
+-- and factions): "guid:" and the GUID, nil until the
 -- client can read it.
 function ns.CharacterKey()
     local ok, guid = pcall(_G.UnitGUID, "player")

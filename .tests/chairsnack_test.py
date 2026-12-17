@@ -214,7 +214,7 @@ C_Item = {
     GetItemInfo = function(id) return GetItemInfo(id) end,
     GetItemInfoInstant = function(id) return GetItemInfoInstant(id) end,
     GetItemCount = function() return 5 end,
-    GetItemSpell = function() return nil end,
+    GetItemSpell = function(id) return GetItemSpell(id) end,
     IsUsableItem = function() return true end,
     GetItemCooldown = function() return 0, 0, 1 end,
 }
@@ -241,7 +241,8 @@ C_Container = {
 }
 
 C_Spell = {
-    GetSpellInfo = function(id) return { name = "Spell " .. tostring(id), spellID = id } end,
+    GetSpellInfo = function(id) return { name = "Spell " .. tostring(id), spellID = id,
+                                         iconID = (SPELL_ICONS or {})[id] } end,
     GetSpellName = function(id) return "Spell " .. tostring(id) end,
     GetSpellTexture = function() return 100 end,
     GetSpellCooldown = function() return { duration = 0, startTime = 0 } end,
@@ -265,7 +266,7 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 FILES = ["Core.lua", "Database.lua", "ItemData.lua", "Items.lua", "AutoBar.lua",
-         "Crafting.lua", "BuffFood.lua", "Grid.lua", "Config.lua", "Bootstrap.lua"]
+         "Crafting.lua", "Flyouts.lua", "BuffFood.lua", "Grid.lua", "Config.lua", "Bootstrap.lua"]
 FILES = ["ChairSnack/" + _f for _f in FILES]
 
 # --- 1. syntax ------------------------------------------------------------
@@ -591,6 +592,451 @@ try:
 except Exception as exc:
     err = str(exc)
 check("a client with no professions API: no error, nothing shown", err is None and L.eval("SHOWN()") == "", err)
+
+print("-- the crafting bar's Blacksmithing button")
+L.execute('C_TradeSkillUI = { GetRecipeRequirements = function(id) if id == 3328 then return { { name = "Anvil", met = true } } end return {} end }')
+L.execute('KNOWN = { [3538] = true, [17041] = true } grid.autoSlots.anvil = true addon:UpdateCraftingBar()')
+check("a Master Axesmith still gets Blacksmithing, not the passive specialisation",
+      L.eval("SHOWN()") == "anvil=Spell 3538", L.eval("SHOWN()"))
+
+print("-- flyout bars: toys, pets, crafts")
+L = boot('SnapSnackDB = nil')
+L.execute('FireEvent("ADDON_LOADED", "Chaircraft") SnapSnackDB = { version = 2 }')
+L.execute('IMMEDIATE_TIMERS = true FireEvent("PLAYER_LOGIN") IMMEDIATE_TIMERS = false')
+for key, name in (("TOY_GRID_ID", "Toys (Flyout)"), ("PET_GRID_ID", "Pets (Flyout)"),
+                  ("CRAFTS_GRID_ID", "Crafts (Flyout)")):
+    check(name + " exists, is reserved and starts off",
+          L.eval("(function() local g = addon:GetGrid(addon.%s) return g ~= nil and g.enabled == false "
+                 "and g.isAuto == true and g.name == %r and addon.RESERVED_GRIDS[addon.%s] == true end)()"
+                 % (key, name, key)) is True)
+check("they are offered in the bar list",
+      L.eval("(function() local n = 0 for _, e in ipairs(addon:GetGridList()) do "
+             "if e.id == 'toys' or e.id == 'pets' or e.id == 'crafts' then n = n + 1 end end return n end)()") == 3)
+
+L.execute("""
+-- The Toy Box hands out only what its filters show.
+TOY_FILTERED = { 101, 102, 103 }
+OWNED_TOYS = { [101] = true, [103] = true, [104] = true }
+COLLECTED_SHOWN = false
+FLIPS = {}
+C_ToyBox = {
+    GetCollectedShown = function() return COLLECTED_SHOWN end,
+    SetCollectedShown = function(v) COLLECTED_SHOWN = v FLIPS[#FLIPS + 1] = v end,
+    GetNumFilteredToys = function() return COLLECTED_SHOWN and #TOY_FILTERED or 0 end,
+    GetToyFromIndex = function(i) return TOY_FILTERED[i] end,
+    GetToyInfo = function(id)
+        local names = { [101] = "Zebra Kite", [103] = "Apple Juggler", [104] = "Mirror" }
+        return id, names[id], 500 + id, id == 101
+    end,
+}
+function PlayerHasToy(id) return OWNED_TOYS[id] == true end
+toyGrid = addon:GetGrid(addon.TOY_GRID_ID)
+function TRAY(grid)
+    local item = grid.items[1]
+    if not item then return "" end
+    local out = {}
+    for _, e in ipairs(item.flyout) do out[#out + 1] = e.kind .. ":" .. tostring(e.name) end
+    return table.concat(out, ",")
+end
+""")
+L.execute("addon:UpdateToyBar()")
+check("a bar that is off reads nothing and switches no filter",
+      L.eval("TRAY(toyGrid)") == "" and L.eval("#FLIPS") == 0)
+L.execute("toyGrid.enabled = true CHANGED = addon:UpdateToyBar()")
+check("on: one flyout button, owned toys only, by name",
+      L.eval("TRAY(toyGrid)") == "toy:Apple Juggler,toy:Zebra Kite", L.eval("TRAY(toyGrid)"))
+check("and the bar is laid out again", L.eval("CHANGED") is True)
+check("Collected was switched on for the read and put back",
+      L.eval("FLIPS[1] == true and FLIPS[2] == false and COLLECTED_SHOWN == false") is True)
+check("the button is a flyout with the toys' slot key",
+      L.eval("toyGrid.items[1].slotKey == 'toys' and #toyGrid.items[1].flyout == 2") is True)
+check("toys seen are remembered account-wide",
+      L.eval("SnapSnackDB.global.seenToys[101] == true and SnapSnackDB.global.seenToys[103] == true") is True)
+L.execute("CHANGED = addon:UpdateToyBar()")
+check("nothing new: no relayout, and no second read", L.eval("CHANGED") is False and L.eval("#FLIPS") == 2)
+L.execute("FireEvent('TOYS_UPDATED')")
+check("the Toy Box's own update straight after our read is not taken for a change",
+      L.eval("#FLIPS") == 2)
+L.execute("""
+NOW = NOW + 5
+TOY_FILTERED = {}
+PENDING = {}
+C_Timer.After = function(_, fn) table.insert(PENDING, fn) end
+FireEvent('NEW_TOY_ADDED', 104)
+OWNED_TOYS[104] = true SnapSnackDB.global.seenToys[104] = true
+for _, fn in ipairs(PENDING) do fn() end
+""")
+check("a toy the filters hide now still shows from memory, and a new one joins",
+      L.eval("TRAY(toyGrid)") == "toy:Apple Juggler,toy:Mirror,toy:Zebra Kite", L.eval("TRAY(toyGrid)"))
+L.execute("C_ToyBox = nil PlayerHasToy = nil addon.InvalidateToys() addon:UpdateToyBar()")
+check("a client with no Toy Box: an empty bar, no error", L.eval("TRAY(toyGrid)") == "")
+
+L.execute("""
+SUMMONED = {}
+PETS = {
+    ["BattlePet-1"] = { 40, nil, 1, false, "Siamese Cat", 201 },
+    ["BattlePet-2"] = { 40, "Mr. Whiskers", 5, true, "Siamese Cat", 201 },
+    ["BattlePet-3"] = { 41, nil, 3, false, "Ancona Chicken", 202 },
+    ["BattlePet-4"] = { 42, nil, 1, false, "Lost Pet", 203 },
+}
+C_PetJournal = {
+    GetOwnedPetIDs = function() return { "BattlePet-1", "BattlePet-2", "BattlePet-3", "BattlePet-4" } end,
+    GetPetInfoByPetID = function(id)
+        local p = PETS[id]
+        return p[1], p[2], p[3], 0, 100, 1, p[4], p[5], p[6]
+    end,
+    PetIsRevoked = function(id) return id == "BattlePet-4" end,
+    SummonPetByGUID = function(id) SUMMONED[#SUMMONED + 1] = id end,
+}
+petGrid = addon:GetGrid(addon.PET_GRID_ID)
+petGrid.enabled = true
+addon:UpdatePetBar()
+""")
+check("pets: one of each kind, the favorite copy, revoked ones left out",
+      L.eval("TRAY(petGrid)") == "pet:Ancona Chicken,pet:Mr. Whiskers", L.eval("TRAY(petGrid)"))
+L.execute("addon.SummonFlyoutPet(petGrid.items[1].flyout[2])")
+check("clicking a pet summons that pet by its GUID", L.eval("SUMMONED[1]") == "BattlePet-2")
+L.execute("""
+FILTER = false
+C_PetJournal.GetOwnedPetIDs = nil
+C_PetJournal.IsFilterChecked = function() return FILTER end
+C_PetJournal.SetFilterChecked = function(_, v) FILTER = v end
+C_PetJournal.GetNumPets = function() return FILTER and 2 or 0 end
+C_PetJournal.GetPetInfoByIndex = function(i)
+    if i == 1 then return "BattlePet-3", 41, true, nil, 3, false, false, "Ancona Chicken", 202 end
+    return nil, 43, false, nil, 1, false, false, "Unowned Toad", 204
+end
+addon.InvalidatePets()
+addon:UpdatePetBar()
+""")
+check("without the owned list: the journal's list with Collected shown, then put back",
+      L.eval("TRAY(petGrid)") == "pet:Ancona Chicken" and L.eval("FILTER") is False, L.eval("TRAY(petGrid)"))
+
+L.execute("""
+C_PetJournal = nil
+COMPANIONS = { { 7380, "Siamese Cat", 10677, 301 } }
+function GetNumCompanions(kind) return kind == "CRITTER" and #COMPANIONS or 0 end
+function GetCompanionInfo(kind, i) local c = COMPANIONS[i] return c[1], c[2], c[3], c[4], false end
+CALLED = nil
+function CallCompanion(kind, i) CALLED = kind .. i end
+addon.InvalidatePets()
+addon:UpdatePetBar()
+addon.SummonFlyoutPet(petGrid.items[1].flyout[1])
+""")
+check("an older client's companion list works too, and calls the pet",
+      L.eval("TRAY(petGrid)") == "companion:Siamese Cat" and L.eval("CALLED") == "CRITTER1",
+      L.eval("TRAY(petGrid)"))
+
+L.execute("""
+KNOWN = { [3413] = true, [2656] = true, [9787] = true, [99001] = true, [75] = true, [5555] = true }
+function IsPlayerSpell(id) return KNOWN[id] == true end
+C_TradeSkillUI = {
+    GetRecipeInfo = function(id) if id == 5555 then return { recipeID = 5555 } end end,
+    GetBaseProfessionInfo = function() return { professionName = PROFESSION } end,
+    IsTradeSkillLinked = function() return LINKED end,
+}
+PROFESSION = "Bait and Tackle"
+LINKED = false
+craftGrid = addon:GetGrid(addon.CRAFTS_GRID_ID)
+craftGrid.enabled = true
+addon:UpdateCraftWindowBar()
+""")
+check("crafts: the window spells known (Cooking, Smelting), not Weaponsmith",
+      L.eval("TRAY(craftGrid)") == "spell:Spell 2656,spell:Spell 3413", L.eval("TRAY(craftGrid)"))
+L.execute("""
+PRINTED = {}
+NOW = NOW + 10
+FireEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-1", 99001)
+NOW = NOW + 0.3
+FireEvent("TRADE_SKILL_SHOW")
+""")
+check("a window it didn't know is learned from the spell cast just before it opened",
+      L.eval("TRAY(craftGrid)") == "spell:Spell 2656,spell:Spell 3413,spell:Spell 99001",
+      L.eval("TRAY(craftGrid)"))
+check("kept account-wide, and said in chat",
+      L.eval("SnapSnackDB.global.craftWindowSpells[99001]") is True
+      and any("learned" in p for p in L.eval("PRINTED").values()))
+L.execute("""
+KNOWN[99002] = true
+NOW = NOW + 10
+FireEvent("TRADE_SKILL_SHOW")
+NOW = NOW + 0.5
+FireEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-2", 99002)
+""")
+check("the window can open before the cast is reported, either order pairs",
+      L.eval("SnapSnackDB.global.craftWindowSpells[99002]") is True)
+def learns(setup, spell):
+    L.execute("NOW = NOW + 10 " + setup +
+              " FireEvent('UNIT_SPELLCAST_SUCCEEDED', 'player', 'c', %d) NOW = NOW + 0.2 FireEvent('TRADE_SKILL_SHOW')"
+              " PROFESSION = 'Bait and Tackle' LINKED = false" % spell)
+    return L.eval("SnapSnackDB.global.craftWindowSpells[%d] == true" % spell)
+check("Auto Shot just before a window opened is not taken for it", learns("", 75) is False)
+check("nor a recipe", learns("", 5555) is False)
+L.execute("KNOWN[99003] = true KNOWN[99004] = true KNOWN[99005] = true")
+check("nor anything while looking at someone else's profession", learns("LINKED = true", 99003) is False)
+check("nor anything when the window is one already listed (Cooking)",
+      learns("PROFESSION = 'Spell 3413'", 99004) is False)
+L.execute("NOW = NOW + 10 FireEvent('UNIT_SPELLCAST_SUCCEEDED', 'player', 'c', 99005) NOW = NOW + 3 FireEvent('TRADE_SKILL_SHOW')")
+check("nor a cast seconds before the window opened",
+      L.eval("SnapSnackDB.global.craftWindowSpells[99005]") is None)
+L.execute("KNOWN[99001] = nil addon.InvalidateCrafts() addon:UpdateCraftWindowBar()")
+check("a learned window this character doesn't know is left off",
+      "99001" not in L.eval("TRAY(craftGrid)"))
+
+# The client gives strings a trim method; the mock doesn't.
+L.execute('string.trim = string.trim or function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end')
+err = None
+try:
+    L.execute('PRINTED = {} SlashCmdList["SNAPSNACK"]("crafts") SlashCmdList["SNAPSNACK"]("toys") SlashCmdList["SNAPSNACK"]("pets")')
+except Exception as exc:
+    err = str(exc)
+check("/chair snack crafts, toys and pets answer without error", err is None, err)
+L.execute('PRINTED = {} SlashCmdList["SNAPSNACK"]("crafts forget")')
+check("/chair snack crafts forget clears the learned windows",
+      L.eval("next(SnapSnackDB.global.craftWindowSpells) == nil") is True
+      and any("forgot 2" in p for p in L.eval("PRINTED").values()), str(list(L.eval("PRINTED").values())))
+
+L.execute("""
+ATTRS = {}
+local realCreate = CreateFrame
+CreateFrame = function(ftype, name, parent, template)
+    local f = realCreate(ftype, name, parent, template)
+    if type(name) == "string" and name:find("Flyout") then
+        local a = {}
+        ATTRS[name] = a
+        rawset(f, "SetAttribute", function(self, k, v) a[k] = v end)
+    end
+    return f
+end
+function TRAYBUTTON(n)
+    local b = MOCK()
+    rawset(b, "gridID", "toys")
+    local entries = {}
+    for i = 1, n do entries[i] = { kind = "toy", itemID = 900 + i, name = "Toy " .. i, icon = 1 } end
+    entries[n].kind = "pet" entries[n].petID = "BattlePet-9"
+    addon.ToggleFlyout(b, entries)
+    return b
+end
+SMALL = TRAYBUTTON(3)
+BIG = TRAYBUTTON(30)
+""")
+check("a short tray stays one column, the size it always was",
+      L.eval("SMALL.flyoutFrame._w == 36 + 8 and SMALL.flyoutFrame._h == 3 * 36 + 2 * 2 + 8") is True,
+      str((L.eval("SMALL.flyoutFrame._w"), L.eval("SMALL.flyoutFrame._h"))))
+check("a long one wraps into columns of ten",
+      L.eval("BIG.flyoutFrame._w == 3 * 36 + 2 * 2 + 8 and BIG.flyoutFrame._h == 10 * 36 + 9 * 2 + 8") is True,
+      str((L.eval("BIG.flyoutFrame._w"), L.eval("BIG.flyoutFrame._h"))))
+check("a toy button uses the toy by item ID",
+      L.eval("ATTRS['SnapSnackFlyouttoys_1'].type == 'toy' and ATTRS['SnapSnackFlyouttoys_1'].toy == 901") is True)
+check("a pet button has no secure action (it summons from its click)",
+      L.eval("ATTRS['SnapSnackFlyouttoys_30'].type == nil and ATTRS['SnapSnackFlyouttoys_30'].toy == nil") is True)
+
+print("-- flyout buttons stay in color; favorites sit next to the button")
+L.execute("""
+COLLECTED_SHOWN = true
+TOY_FILTERED = { 201, 202, 203 }
+OWNED_TOYS = { [201] = true, [202] = true, [203] = true }
+TOY_NAMES = { [201] = "Abacus", [202] = "Bubble Wand", [203] = "Cricket Cage" }
+C_ToyBox = {
+    GetCollectedShown = function() return true end,
+    SetCollectedShown = function() end,
+    GetNumFilteredToys = function() return #TOY_FILTERED end,
+    GetToyFromIndex = function(i) return TOY_FILTERED[i] end,
+    -- The game's own favorite: no longer what orders the tray.
+    GetToyInfo = function(id) return id, TOY_NAMES[id], 600 + id, id == 203 end,
+}
+function PlayerHasToy(id) return OWNED_TOYS[id] == true end
+SnapSnackDB.global.seenToys = {}
+toyGrid.enabled = true
+addon.InvalidateToys()
+addon:UpdateToyBar()
+addon:UpdateAllGrids()
+BAR = addon.itemButtons.toys[1]
+COUNT = {}
+rawset(BAR.count, "SetTextColor", function(_, r, g, b) COUNT.r, COUNT.g, COUNT.b = r, g, b end)
+rawset(BAR.count, "SetText", function(_, t) COUNT.text = t end)
+rawset(BAR.icon, "SetDesaturated", function(_, d) COUNT.grey = d end)
+addon:RefreshLiveState()
+""")
+check("a bag or buff change no longer draws the flyout as an empty stack (red 0, greyed)",
+      L.eval("COUNT.text") == 3 and L.eval("COUNT.r == 1 and COUNT.g == 1 and COUNT.b == 1") is True
+      and L.eval("COUNT.grey") is False,
+      str((L.eval("COUNT.text"), L.eval("COUNT.g"), L.eval("COUNT.grey"))))
+L.execute("addon:UpdateAllGrids()")
+check("and a full redraw draws it the same", L.eval("COUNT.text") == 3 and L.eval("COUNT.g") == 1)
+check("the toys tray lists by name; the Toy Box's own favorite doesn't reorder it",
+      L.eval("TRAY(toyGrid)") == "toy:Abacus,toy:Bubble Wand,toy:Cricket Cage", L.eval("TRAY(toyGrid)"))
+L.execute("""
+POINTS_OF = {}
+local realCreate = CreateFrame
+CreateFrame = function(ftype, name, parent, template)
+    local f = realCreate(ftype, name, parent, template)
+    if type(name) == "string" and name:find("Flyout") then
+        rawset(f, "SetPoint", function(self, a, rel, b, x, y) POINTS_OF[name] = { x = x, y = y } end)
+    end
+    return f
+end
+addon.ToggleFlyout(BAR)
+TRAY_OPEN = BAR.flyoutFrame
+addon.ToggleFlyoutFavorite(toyGrid.items[1].flyout[3])
+""")
+check("middle-click favorites a toy: it moves first in the tray",
+      L.eval("TRAY(toyGrid)") == "toy:Cricket Cage,toy:Abacus,toy:Bubble Wand", L.eval("TRAY(toyGrid)"))
+check("and is saved account-wide", L.eval("SnapSnackDB.global.flyoutFavorites.toys[203]") is True)
+check("the open tray is redrawn in place, not closed",
+      L.eval("TRAY_OPEN:IsShown()") is True)
+check("the first entry sits in the row touching the button (the bottom one)",
+      L.eval("POINTS_OF['SnapSnackFlyouttoys_1'].y == -4 - 2 * (36 + 2)") is True,
+      str(L.eval("POINTS_OF['SnapSnackFlyouttoys_1'] and POINTS_OF['SnapSnackFlyouttoys_1'].y")))
+check("the last one furthest away (the top)",
+      L.eval("POINTS_OF['SnapSnackFlyouttoys_3'].y == -4") is True)
+check("middle-click does nothing secure on a toy (it doesn't use it)",
+      L.eval("ATTRS['SnapSnackFlyouttoys_1'].type3 == 'macro' and ATTRS['SnapSnackFlyouttoys_1'].macrotext3 == ''") is True)
+L.execute("addon.ToggleFlyoutFavorite(toyGrid.items[1].flyout[1])")
+check("middle-click again un-favorites it",
+      L.eval("TRAY(toyGrid)") == "toy:Abacus,toy:Bubble Wand,toy:Cricket Cage"
+      and L.eval("SnapSnackDB.global.flyoutFavorites.toys[203]") is None, L.eval("TRAY(toyGrid)"))
+L.execute("""
+GetNumCompanions = nil
+C_PetJournal = {
+    GetOwnedPetIDs = function() return { "BattlePet-1", "BattlePet-3" } end,
+    GetPetInfoByPetID = function(id) local p = PETS[id] return p[1], p[2], p[3], 0, 100, 1, p[4], p[5], p[6] end,
+    SummonPetByGUID = function(id) SUMMONED[#SUMMONED + 1] = id end,
+}
+SUMMONED = {}
+addon.InvalidatePets()
+addon:UpdatePetBar()
+addon.ToggleFlyoutFavorite(petGrid.items[1].flyout[2])
+""")
+check("pets: middle-click favorites one, by kind of pet, and it moves first",
+      L.eval("TRAY(petGrid)") == "pet:Siamese Cat,pet:Ancona Chicken"
+      and L.eval("SnapSnackDB.global.flyoutFavorites.pets['40']") is True, L.eval("TRAY(petGrid)"))
+check("favoriting a pet doesn't summon it", L.eval("#SUMMONED") == 0)
+L.execute("addon.InvalidateCrafts() addon:UpdateCraftWindowBar()")
+check("crafts can't be favorited (no middle-click no-op on them)",
+      L.eval("craftGrid.items[1].flyout[1].canFavorite") is None)
+
+print("-- the favorite mark is a star")
+check("favorites are marked with the raid target star texture",
+      "UI-RaidTargetingIcon_1" in io.open("ChairSnack/Grid.lua", encoding="utf-8").read())
+
+print("-- tray column height, balanced")
+L.execute("""
+function TRAYOF(n, rowsSetting)
+    toyGrid.flyoutRows = rowsSetting
+    local entries = {}
+    for i = 1, n do entries[i] = { kind = "toy", itemID = 700 + i, name = "T" .. i, icon = 1, canFavorite = true } end
+    local b = MOCK()
+    rawset(b, "gridID", "toys")
+    rawset(b, "itemData", { flyout = entries, nearestFirst = true })
+    POINTS_OF = {}
+    addon.ToggleFlyout(b, entries)
+    local cols = {}
+    for i = 1, n do
+        local p = POINTS_OF["SnapSnackFlyouttoys_" .. i]
+        local col = math.floor((p.x - 4) / 38 + 0.5) + 1
+        cols[col] = (cols[col] or 0) + 1
+    end
+    addon.CloseFlyout()
+    return table.concat(cols, ","), b.flyoutFrame._h
+end
+""")
+check("the default: ten tall, 25 toys make columns of 9, 8 and 8",
+      L.eval("(TRAYOF(25, 10))") == "9,8,8", L.eval("(TRAYOF(25, 10))"))
+check("set to 4: 10 toys make 4, 3 and 3", L.eval("(TRAYOF(10, 4))") == "4,3,3", L.eval("(TRAYOF(10, 4))"))
+check("set to 30: 25 toys stay one column", L.eval("(TRAYOF(25, 30))") == "25")
+check("the tray is as tall as its tallest column",
+      L.eval("select(2, TRAYOF(10, 4))") == 4 * 36 + 3 * 2 + 8)
+L.execute("TRAYOF(5, 2) FIRST = POINTS_OF")
+L.execute("TRAYOF(5, 2)")
+check("the first entry is at the bottom of the first column, next to the button",
+      L.eval("POINTS_OF['SnapSnackFlyouttoys_1'].x == 4 and POINTS_OF['SnapSnackFlyouttoys_1'].y == -4 - 1 * 38") is True)
+check("the bar keeps its column height setting by default",
+      L.eval("addon.toyGridDefaults.flyoutRows") == 10)
+
+print("-- slow fall items on the teleport bar")
+L.execute("""
+ITEMS[18986] = { name = "Ultrasafe Transporter: Gadgetzan", class = "Miscellaneous", sub = "Junk", level = 1, icon = 110 }
+ITEMS[9404] = { name = "Olaf's All Purpose Shield", class = "Armor", sub = "Shields", level = 1, icon = 111, equip = "INVTYPE_SHIELD" }
+ITEMS[260810] = { name = "SAF-T Disposable Parachute", class = "Consumable", sub = "Other", level = 1, icon = 112 }
+ITEMS[10518] = { name = "Parachute Cloak", class = "Armor", sub = "Cloth", level = 1, icon = 113, equip = "INVTYPE_CLOAK" }
+ITEMS[77777] = { name = "Some Other Glider", class = "Miscellaneous", sub = "Junk", level = 1, icon = 114 }
+ITEMS[88888] = { name = "Cloak of Fire", class = "Armor", sub = "Cloth", level = 1, icon = 115, equip = "INVTYPE_CLOAK" }
+function GetItemInfoInstant(id)
+    local item = ITEMS[tonumber(id)]
+    if not item then return nil end
+    return tonumber(id), "", "", item.equip or "", item.icon, 0, 5
+end
+function GetItemSpell(id)
+    if id == 10518 or id == 77777 then return "Parachute", 12438 end
+    if id == 88888 then return "Fire Shield", 500 end
+    if id == 9404 or id == 260810 then return "Slow Fall", 12000 + id end
+    return nil
+end
+WORN = {}
+function GetInventoryItemID(unit, slot) return WORN[slot] end
+tele = addon:GetGrid(addon.TELEPORT_GRID_ID)
+tele.enabled = true
+function SLOWFALL()
+    addon:UpdateTeleportBar()
+    local out = {}
+    for _, item in ipairs(tele.items) do
+        if addon.SLOWFALL_ITEM_IDS[item.itemID] or item.itemID == 77777 or item.itemID == 88888 then
+            out[#out + 1] = item.itemID .. "=" .. tostring(item.macrotext) .. "/" .. tostring(item.hideCount)
+        end
+    end
+    return table.concat(out, " ")
+end
+BAGS[0] = { 9404, 260810, 77777, 88888 }
+""")
+check("no transporter: no slow fall items", L.eval("SLOWFALL()") == "", L.eval("SLOWFALL()"))
+L.execute("BAGS[0] = { 9404, 260810, 77777, 88888, 18986 }")
+got = L.eval("SLOWFALL()")
+check("with a transporter: Olaf's shield, the SAF-T parachute and anything casting the cloak's spell",
+      got == "9404=/equip Olaf's All Purpose Shield/true 77777=nil/false 260810=nil/false", got)
+check("a cloak with some other use effect is not slow fall", "88888" not in got)
+L.execute("BAGS[0] = { 260810, 77777, 88888, 18986 } WORN[17] = 9404")
+got = L.eval("SLOWFALL()")
+check("the shield worn: the button uses it", got.startswith("9404=/use Olaf's All Purpose Shield/true"), got)
+check("the readout only says 'equip first' for what needs equipping",
+      L.eval("(function() for _, e in ipairs(addon.teleportSelection.parachute) do "
+             "if e.needsEquip then return e.name end end return 'none' end)()") == "none")
+
+print("-- profession icons follow the specialisation")
+L.execute("""
+SPELL_ICONS = { [9785] = 1001, [9787] = 1002, [17040] = 1003, [10662] = 2001, [10656] = 2002,
+                [2550] = 3001 }
+KNOWN = { [9785] = true, [9787] = true, [17040] = true, [10662] = true, [2550] = true }
+function IsPlayerSpell(id) return KNOWN[id] == true end
+addon.InvalidateCrafts()
+addon:UpdateCraftWindowBar()
+function ICONOF(name)
+    for _, e in ipairs(craftGrid.items[1].flyout) do if e.name == name then return e.icon end end
+end
+""")
+check("a Master Hammersmith's Blacksmithing shows the Master Hammersmith icon, not Weaponsmith's",
+      L.eval("ICONOF('Spell 9785')") == 1003, L.eval("ICONOF('Spell 9785')"))
+check("it still casts Blacksmithing", L.eval("(function() for _, e in ipairs(craftGrid.items[1].flyout) do "
+      "if e.icon == 1003 then return e.spellID end end end)()") == 9785)
+check("a Leatherworker with no specialisation: the Leatherworking icon",
+      L.eval("ICONOF('Spell 10662')") == 2001)
+L.execute("KNOWN[10656] = true addon.InvalidateCrafts() addon:UpdateCraftWindowBar()")
+check("learn Dragonscale and the icon follows", L.eval("ICONOF('Spell 10662')") == 2002)
+check("a profession with no specialisations keeps its own icon", L.eval("ICONOF('Spell 2550')") == 3001)
+L.execute("""
+C_TradeSkillUI = { GetRecipeRequirements = function(id) if id == 3328 then return { { name = "Anvil", met = true } } end return {} end }
+local bar = addon:GetGrid(addon.CRAFT_GRID_ID)
+bar.enabled = true
+bar.autoSlots.anvil = true
+CHANGED_A = addon:UpdateCraftingBar()
+ANVIL_ICON = bar.items[1] and bar.items[1].iconOverride
+KNOWN[17040] = nil
+CHANGED_B = addon:UpdateCraftingBar()
+ANVIL_ICON_B = bar.items[1] and bar.items[1].iconOverride
+""")
+check("the crafting bar's anvil button: the specialisation's icon too", L.eval("ANVIL_ICON") == 1003, L.eval("ANVIL_ICON"))
+check("and a different specialisation redraws the bar",
+      L.eval("ANVIL_ICON_B") == 1002 and L.eval("CHANGED_B") is True)
 
 print("ALL OK" if not failures else "%d FAILED" % len(failures))
 sys.exit(1 if failures else 0)

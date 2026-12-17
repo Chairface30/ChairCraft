@@ -141,13 +141,56 @@ end
 -- Every player is stored as "Name-Realm", the realm without spaces, which is
 -- how chat names them. A name typed or read without a realm is on yours.
 
-local function HomeRealm()
+local function LiveRealm()
     local realm = ns.Text(type(GetNormalizedRealmName) == "function" and GetNormalizedRealmName())
     if not realm and type(GetRealmName) == "function" then
-        realm = ns.Text(GetRealmName())
-        realm = realm and realm:gsub("[%s%-]", "")
+        local ok, raw = pcall(GetRealmName)
+        realm = ok and ns.Text(raw) or nil
     end
-    return realm or ""
+    realm = realm and realm:gsub("[%s%-]", "")
+    if realm == "" then return nil end
+    return realm
+end
+
+-- The realm the stored names were saved under, read from the list itself:
+-- the one most of them carry.
+local guessedRealm
+local function GuessRealm()
+    if guessedRealm then return guessedRealm end
+    local db, counts = _G.ChairIgnoreDB, {}
+    if type(db) ~= "table" then return nil end
+    for _, list in ipairs({ db.players, db.dropped }) do
+        if type(list) == "table" then
+            for _, entry in pairs(list) do
+                local realm = type(entry) == "table" and type(entry.name) == "string"
+                    and entry.name:match("%-([^%-]+)$")
+                if realm then counts[realm] = (counts[realm] or 0) + 1 end
+            end
+        end
+    end
+    local best, most = nil, 0
+    for realm, n in pairs(counts) do
+        if n > most then best, most = realm, n end
+    end
+    guessedRealm = best
+    return best
+end
+
+-- The client does not always tell addons the realm name: some builds give
+-- nothing, or a secret. Read live it is remembered for the account; when it
+-- cannot be read, the remembered one is used, or failing that the realm the
+-- list's own names carry. Only with none of those is it "".
+local function HomeRealm()
+    local db = _G.ChairIgnoreDB
+    local realm = LiveRealm()
+    if realm then
+        if type(db) == "table" then db.homeRealm = realm end
+        return realm
+    end
+    if type(db) == "table" and type(db.homeRealm) == "string" and db.homeRealm ~= "" then
+        return db.homeRealm
+    end
+    return GuessRealm() or ""
 end
 ns.HomeRealm = HomeRealm
 
@@ -163,7 +206,9 @@ function ns.FullName(name, realm)
     name = ns.Text(name)
     if not name then return nil end
     name = name:match("^%s*(.-)%s*$"):gsub("%s+", " ")
-    local base, fromName = name:match("^(.-)%-([^%-]+)$")
+    -- A trailing hyphen with nothing after it is a name saved while the
+    -- realm could not be read: no realm, so the home one.
+    local base, fromName = name:match("^(.-)%-([^%-]*)$")
     if base then name, realm = base:match("^%s*(.-)%s*$"), fromName end
     -- Every Forever name is a first name and a surname, each 2 to 12
     -- letters, with one space between. Anything else is not a player (the
@@ -524,14 +569,26 @@ end
 -- depend on the game's list being readable afterwards, which the sync above
 -- does.
 
-local function PickUp(name)
+-- listedBefore false: they were not on the list when the call was made, so
+-- a list sync that put them back since (it can, before the toggle below is
+-- decided) does not stop them being asked about.
+local function PickUp(name, listedBefore)
     local full = ns.FullName(name)
     if not full then return end
     local key = Key(full)
-    if ns.Players()[key] then return end
-    local _, new = Return(key, full)
+    local entry, new = ns.Players()[key], false
+    if entry then
+        if listedBefore ~= false then return end
+    else
+        entry, new = Return(key, full)
+    end
     Changed()
-    if new and ns.OnIgnoredNormally then ns.OnIgnoredNormally(full) end
+    -- Ignored by hand: asked about when new, and also when they come back
+    -- with no reason (someone ignored and unignored before, never given
+    -- one). Not from the list sync, where a name coming back is often the
+    -- server's list filling in, not anything you did.
+    local reasonless = type(entry) == "table" and not (entry.note and tostring(entry.note):match("%S"))
+    if (new or reasonless) and ns.OnIgnoredNormally then ns.OnIgnoredNormally(full) end
 end
 
 local function DropOff(name)
@@ -579,7 +636,7 @@ end
 
 local function OnAdd(name)
     name = Watching(name)
-    if name then PickUp(name) end
+    if name then PickUp(name, ns.IsListed(name)) end
 end
 
 local function OnDel(name)
@@ -599,7 +656,7 @@ local function OnToggle(name)
         local ignored = GameSaysIgnored(name)
         ns.probe.lastAnswer = ignored
         if ignored == nil then ignored = not listedBefore end
-        if ignored then PickUp(name) else DropOff(name) end
+        if ignored then PickUp(name, listedBefore) else DropOff(name) end
     end
     if C_Timer and C_Timer.After then C_Timer.After(1, Decide) else Decide() end
 end
@@ -801,6 +858,61 @@ function ns.MergeGameLists()
     return added
 end
 
+-- Names saved while the client would not give the realm end in a bare
+-- hyphen ("Madazz Bloodfang-"): they never matched chat, the game's list or
+-- the reason prompt. Once a realm is known they get it, merged into any
+-- entry already held under the full name. Returns how many were mended.
+function ns.MendRealmless()
+    local db = DB()
+    if type(db) ~= "table" then return 0 end
+    local realm = HomeRealm()
+    if realm == "" then return 0 end
+    local mended = 0
+    local function Fix(name)
+        if type(name) == "string" and name:sub(-1) == "-" then return name .. realm end
+        return name
+    end
+    local function Entries(list)
+        if type(list) ~= "table" then return end
+        -- Gathered first: a table cannot gain keys while it is walked.
+        local bare = {}
+        for key, entry in pairs(list) do
+            if type(key) == "string" and key:sub(-1) == "-" then bare[key] = entry end
+        end
+        for key, entry in pairs(bare) do
+            do
+                list[key] = nil
+                local newKey = Key(Fix(key))
+                if type(entry) == "table" then
+                    entry.name = Fix(entry.name)
+                    local held = list[newKey]
+                    if type(held) == "table" then
+                        if not held.note then held.note = entry.note end
+                        if not held.expires then held.expires = entry.expires end
+                    else
+                        list[newKey] = entry
+                    end
+                elseif list[newKey] == nil then
+                    list[newKey] = type(entry) == "string" and Fix(entry) or entry
+                end
+                mended = mended + 1
+            end
+        end
+    end
+    Entries(db.players)
+    Entries(db.dropped)
+    Entries(db.removed)
+    if type(db.gameLists) == "table" then
+        for _, store in pairs(db.gameLists) do
+            if type(store) == "table" then Entries(store.gameList) end
+        end
+    end
+    -- On the list now under the full name: not also waiting as removed.
+    for key in pairs(db.players) do db.removed[key], ns.Dropped()[key] = nil, nil end
+    if mended > 0 then Changed() end
+    return mended
+end
+
 local function InitDB(final)
     if type(_G.ChairIgnoreDB) ~= "table" then _G.ChairIgnoreDB = {} end
     local db = _G.ChairIgnoreDB
@@ -820,6 +932,7 @@ local function InitDB(final)
         char.settings = nil
     end
     AdoptCharacterList(final)
+    ns.MendRealmless()
     ns.MergeGameLists()
     if ns.InitFilters then ns.InitFilters(db) end
 end
@@ -838,6 +951,7 @@ driver:SetScript("OnEvent", function(_, event, arg)
         -- The GUID can be read by now: a record left in the per-character
         -- file at ADDON_LOADED for want of it moves over here.
         AdoptCharacterList(true)
+        ns.MendRealmless()
         ns.MergeGameLists()
         ns.PruneDropped()
         if ns.On() then ns.PruneExpired() end

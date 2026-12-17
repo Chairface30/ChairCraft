@@ -1592,7 +1592,7 @@ end
 local TELEPORT_SLOT_LABELS = {
     { key = "hearthstone", label = "Hearthstone" },
     { key = "engineering", label = "Engineering teleporters" },
-    { key = "parachute", label = "Parachute Cloak" },
+    { key = "parachute", label = "Slow fall (parachutes, glider, Olaf's shield)" },
     -- shown only alongside a transporter; see UpdateTeleportBar
     { key = "mageTeleports", label = "Mage teleports (flyout)" },
     { key = "magePortals", label = "Mage portals (flyout)" },
@@ -1692,7 +1692,7 @@ local function BuildTeleportPanel(parent)
                     local names = {}
                     for _, entry in ipairs(picked) do
                         local name = entry.name
-                        if slot.key == "parachute" and entry.worn == false then
+                        if slot.key == "parachute" and entry.needsEquip then
                             name = name .. " |cff808080(equip first)|r"
                         end
                         table.insert(names, name)
@@ -1786,6 +1786,101 @@ local function BuildCraftingPanel(parent)
         end
         self.pickText:SetText(table.concat(lines, "\n"))
         self.content:SetHeight(540)
+    end
+
+    return panel
+end
+
+-- The flyout bars: one page each, alike but for the words.
+local FLYOUT_PAGES = {
+    toyPanel = { gridKey = "TOY_GRID_ID", which = "toys", title = "Toys (Flyout)",
+        update = "UpdateToyBar", invalidate = "InvalidateToys",
+        desc = "One button that opens a tray of every toy you own. Click a toy in the " ..
+               "tray to use it. Middle-click one to make it a favorite: favorites sit " ..
+               "next to the button. The tray can't open in combat." },
+    petPanel = { gridKey = "PET_GRID_ID", which = "pets", title = "Pets (Flyout)",
+        update = "UpdatePetBar", invalidate = "InvalidatePets",
+        desc = "One button that opens a tray of your companion pets, one of each kind. " ..
+               "Click a pet to summon it; click it again to put it away. Middle-click one " ..
+               "to make it a favorite: favorites sit next to the button. " ..
+               "The tray can't open in combat." },
+    craftsPanel = { gridKey = "CRAFTS_GRID_ID", which = "crafts", title = "Crafts (Flyout)",
+        update = "UpdateCraftWindowBar", invalidate = "InvalidateCrafts",
+        desc = "One button that opens a tray of every profession window you can open: " ..
+               "Cooking, Smelting, Alchemy, First Aid and the rest. A window it doesn't " ..
+               "know yet (one of Forever's own) joins the tray the first time you open " ..
+               "it. /chair snack crafts forget clears those. The tray can't open in combat." },
+}
+
+local function BuildFlyoutPanel(parent, page)
+    local panel = CreateScrollingPanel(parent)
+    local content = panel.content
+
+    local function FlyoutGrid()
+        return addon:GetGrid(addon[page.gridKey])
+    end
+
+    local title = content:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 10, -10)
+    title:SetText(page.title)
+
+    local desc = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    desc:SetPoint("TOPLEFT", 10, -32)
+    desc:SetWidth(410)
+    desc:SetJustifyH("LEFT")
+    desc:SetText(page.desc)
+
+    panel.appearance = CreateAppearanceControls(content, FlyoutGrid)
+    panel.appearance:SetPoint("TOPLEFT", 10, -95)
+    -- Switching the bar on fills it now, not at the next bag change.
+    panel.appearance.enableCheck:HookScript("OnClick", function()
+        if addon[page.update](addon) then addon:RequestUpdate() end
+        panel:Refresh()
+    end)
+
+    -- How tall a tray column gets before the tray starts another; the columns
+    -- are then evened out.
+    panel.rowsSlider = CreateSlider(content, 3, 30, 1,
+        function() local g = FlyoutGrid() return g and g.flyoutRows or 10 end,
+        function(v)
+            local g = FlyoutGrid()
+            if g then g.flyoutRows = v end
+            -- An open tray is drawn at the old height; the next one opens new.
+            if addon.CloseFlyout then addon.CloseFlyout() end
+        end,
+        "Tray column height", true)
+    panel.rowsSlider:SetPoint("TOPLEFT", 10, -355)
+    Tip(panel.rowsSlider, "Tray column height",
+        "How many icons tall a column of the tray gets before it starts another column. "
+        .. "The columns are kept the same height.")
+
+    local pickTitle = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pickTitle:SetPoint("TOPLEFT", 10, -420)
+    pickTitle:SetText("|cffFFD100Right now|r")
+
+    panel.pickText = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    panel.pickText:SetPoint("TOPLEFT", 10, -440)
+    panel.pickText:SetWidth(410)
+    panel.pickText:SetJustifyH("LEFT")
+
+    function panel:Refresh()
+        self.appearance:Refresh()
+        self.rowsSlider:Refresh()
+        local grid = FlyoutGrid()
+        if addon[page.invalidate] then addon[page.invalidate]() end
+        addon[page.update](addon)
+        local s = addon.flyoutSelection[addon[page.gridKey]] or {}
+        local text
+        if not grid or not grid.enabled then
+            text = "|cff808080bar is off|r"
+        else
+            text = (s.count or 0) .. " in the tray |cff808080(from " ..
+                   tostring(s.source or "none") .. ")|r"
+            if s.note then text = text .. "\n|cffff9933" .. s.note .. "|r" end
+            text = text .. "\n|cff808080/chair snack " .. page.which .. " lists them.|r"
+        end
+        self.pickText:SetText(text)
+        self.content:SetHeight(520)
     end
 
     return panel
@@ -2367,6 +2462,7 @@ function addon:SelectGrid(gridID)
     HidePanel("teleportPanel")
     HidePanel("enchantPanel")
     HidePanel("craftingPanel")
+    for key in pairs(FLYOUT_PAGES) do HidePanel(key) end
     HidePanel("ammoPanel")
     HidePanel("buffFoodPanel")
     HidePanel("petFoodPanel")
@@ -2394,6 +2490,12 @@ function addon:SelectGrid(gridID)
         panel = configFrame.enchantPanel
     elseif gridID == self.CRAFT_GRID_ID then
         panel = configFrame.craftingPanel
+    elseif gridID == self.TOY_GRID_ID then
+        panel = configFrame.toyPanel
+    elseif gridID == self.PET_GRID_ID then
+        panel = configFrame.petPanel
+    elseif gridID == self.CRAFTS_GRID_ID then
+        panel = configFrame.craftsPanel
     elseif gridID == self.AMMO_GRID_ID then
         panel = configFrame.ammoPanel
     elseif gridID == self.BUFF_FOOD_GRID_ID then
@@ -2732,6 +2834,9 @@ function addon:SetupConfig()
     Build("teleportPanel", BuildTeleportPanel)
     Build("enchantPanel", BuildEnchantPanel)
     Build("craftingPanel", BuildCraftingPanel)
+    for key, page in pairs(FLYOUT_PAGES) do
+        Build(key, function(parent) return BuildFlyoutPanel(parent, page) end)
+    end
     Build("ammoPanel", BuildAmmoPanel)
     Build("buffFoodPanel", BuildBuffFoodPanel)
     Build("petFoodPanel", BuildPetFoodPanel)

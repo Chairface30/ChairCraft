@@ -37,6 +37,9 @@ addon.ENCHANT_GRID_ID = "enchants"
 addon.AMMO_GRID_ID = "ammo"
 addon.BUFF_FOOD_GRID_ID = "bufffood"
 addon.CRAFT_GRID_ID = "crafting"
+addon.TOY_GRID_ID = "toys"
+addon.PET_GRID_ID = "pets"
+addon.CRAFTS_GRID_ID = "crafts"
 local AUTO_GRID_ID = addon.AUTO_GRID_ID
 local POTION_GRID_ID = addon.POTION_GRID_ID
 local TELEPORT_GRID_ID = addon.TELEPORT_GRID_ID
@@ -44,6 +47,9 @@ local ENCHANT_GRID_ID = addon.ENCHANT_GRID_ID
 local AMMO_GRID_ID = addon.AMMO_GRID_ID
 local BUFF_FOOD_GRID_ID = addon.BUFF_FOOD_GRID_ID
 local CRAFT_GRID_ID = addon.CRAFT_GRID_ID
+local TOY_GRID_ID = addon.TOY_GRID_ID
+local PET_GRID_ID = addon.PET_GRID_ID
+local CRAFTS_GRID_ID = addon.CRAFTS_GRID_ID
 
 -- Reserved grids are generated, cannot be deleted, and get their own config
 -- panels instead of an editable item list.
@@ -55,6 +61,9 @@ local RESERVED_GRIDS = {
     [AMMO_GRID_ID] = true,
     [BUFF_FOOD_GRID_ID] = true,
     [CRAFT_GRID_ID] = true,
+    [TOY_GRID_ID] = true,
+    [PET_GRID_ID] = true,
+    [CRAFTS_GRID_ID] = true,
 }
 addon.RESERVED_GRIDS = RESERVED_GRIDS
 
@@ -253,6 +262,39 @@ local craftGridDefaults = {
 }
 addon.craftGridDefaults = craftGridDefaults
 
+-- The flyout bars (Flyouts.lua): one button each that opens a tray of every
+-- toy, every companion pet, or every profession window you can open.
+local function FlyoutGridDefaults(name, x)
+    return {
+        name = name,
+        enabled = false,
+        isAuto = true,
+        items = {},
+        keybinds = {},
+        anchor = { point = "CENTER", x = x, y = -160 },
+        columns = 1,
+        iconSize = 36,
+        padding = 2,
+        showInCombat = false,
+        showTooltips = true,
+        columnGrowth = "RIGHT",
+        rowGrowth = "DOWN",
+        hideWhenDead = true,
+        onlyInInstance = false,
+        onlyInGroup = false,
+        lowSupply = 5,
+        warnOnInstanceEntry = false,
+        -- How many icons tall a tray column gets before another starts.
+        flyoutRows = 10,
+    }
+end
+local toyGridDefaults = FlyoutGridDefaults("Toys (Flyout)", -60)
+local petGridDefaults = FlyoutGridDefaults("Pets (Flyout)", 0)
+local craftsGridDefaults = FlyoutGridDefaults("Crafts (Flyout)", 60)
+addon.toyGridDefaults = toyGridDefaults
+addon.petGridDefaults = petGridDefaults
+addon.craftsGridDefaults = craftsGridDefaults
+
 -- Hunter ammo. Its own bar rather than a slot on the potion bar, because a
 -- count you want in the corner of your eye and a row of buttons you click in a
 -- fight want to live in different places. Non-hunters never get a frame for it.
@@ -346,6 +388,9 @@ local function NewProfile()
             [AMMO_GRID_ID] = addon.DeepCopy(ammoGridDefaults),
             [BUFF_FOOD_GRID_ID] = addon.DeepCopy(buffFoodGridDefaults),
             [CRAFT_GRID_ID] = addon.DeepCopy(craftGridDefaults),
+            [TOY_GRID_ID] = addon.DeepCopy(toyGridDefaults),
+            [PET_GRID_ID] = addon.DeepCopy(petGridDefaults),
+            [CRAFTS_GRID_ID] = addon.DeepCopy(craftsGridDefaults),
         },
         nextGridID = 2,
         minimap = addon.DeepCopy(minimapDefaults),
@@ -626,6 +671,9 @@ local DEFAULTS_FOR = {
     [AMMO_GRID_ID] = ammoGridDefaults,
     [BUFF_FOOD_GRID_ID] = buffFoodGridDefaults,
     [CRAFT_GRID_ID] = craftGridDefaults,
+    [TOY_GRID_ID] = toyGridDefaults,
+    [PET_GRID_ID] = petGridDefaults,
+    [CRAFTS_GRID_ID] = craftsGridDefaults,
 }
 
 -- Screen coordinates carry fourteen digits of precision describing a
@@ -846,6 +894,15 @@ function addon:RepairProfile(profile)
     end
     if not profile.grids[CRAFT_GRID_ID] then
         profile.grids[CRAFT_GRID_ID] = addon.DeepCopy(craftGridDefaults)
+    end
+    if not profile.grids[TOY_GRID_ID] then
+        profile.grids[TOY_GRID_ID] = addon.DeepCopy(toyGridDefaults)
+    end
+    if not profile.grids[PET_GRID_ID] then
+        profile.grids[PET_GRID_ID] = addon.DeepCopy(petGridDefaults)
+    end
+    if not profile.grids[CRAFTS_GRID_ID] then
+        profile.grids[CRAFTS_GRID_ID] = addon.DeepCopy(craftsGridDefaults)
     end
     if not profile.grids[AMMO_GRID_ID] then
         local ammoGrid = addon.DeepCopy(ammoGridDefaults)
@@ -1095,7 +1152,8 @@ function addon:GetGridList()
     local order = { [AUTO_GRID_ID] = 1, [BUFF_FOOD_GRID_ID] = 2,
                     [POTION_GRID_ID] = 3, [AMMO_GRID_ID] = 4,
                     [TELEPORT_GRID_ID] = 5, [ENCHANT_GRID_ID] = 6,
-                    [CRAFT_GRID_ID] = 7 }
+                    [CRAFT_GRID_ID] = 7, [CRAFTS_GRID_ID] = 8,
+                    [TOY_GRID_ID] = 9, [PET_GRID_ID] = 10 }
     table.sort(list, function(a, b)
         local ra, rb = order[a.id], order[b.id]
         if ra or rb then

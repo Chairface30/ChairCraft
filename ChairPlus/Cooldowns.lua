@@ -11,8 +11,8 @@
 -- below is used. /chair cooldowns probe prints the next casts' spell IDs and
 -- what the game said, to confirm or correct the table.
 --
--- Saved account-wide in ChairPlusDB.cooldowns, by character: data, like the
--- learned flight times, not a setting.
+-- Saved account-wide in ChairPlusDB.cooldowns, by character: data, not a
+-- setting.
 
 local suiteName, Chaircraft = ...
 local ns = Chaircraft.ChairPlus

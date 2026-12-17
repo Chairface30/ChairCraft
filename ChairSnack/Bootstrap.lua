@@ -662,6 +662,10 @@ SlashCmdList["SNAPSNACK"] = function(msg)
     elseif msg == "crafting" then
         addon:CraftingCommand()
 
+    elseif msg == "toys" or msg == "pets" or msg:match("^crafts") then
+        local which, rest = msg:match("^(%a+)%s*(.-)$")
+        addon:FlyoutCommand(which, rest)
+
     elseif msg:match("^bufffood") then
         addon:BuffFoodCommand(msg:match("^bufffood%s*(.-)$") or "")
 

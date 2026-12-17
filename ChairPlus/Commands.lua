@@ -109,6 +109,15 @@ local ROWS = {
       get = function() return ns.AutoRoleGet and ns.AutoRoleGet() or "NONE" end,
       set = function(value) if ns.AutoRoleSet then ns.AutoRoleSet(value) end end,
       tip = "Each character keeps its own role. Left at none, this character's role is never set." },
+    { key = "autoPlaystyle",       label = "Pick my group type when listing", tab = "groups",
+      tip = "When you list yourself or your group in the group finder, the group type (Learning, Relaxed, Competitive "
+         .. "or Carry offered) starts at the one picked below. You can still change it before you post. "
+         .. "/chair plus playstyle says what it sees." },
+    { choice = "autoPlaystyleChoice", label = "This character", tab = "groups", sub = "autoPlaystyle",
+      values = ns.PLAYSTYLES or { { value = "NONE", text = "none" } },
+      get = function() return ns.PlaystyleGet and ns.PlaystyleGet() or "NONE" end,
+      set = function(value) if ns.PlaystyleSet then ns.PlaystyleSet(value) end end,
+      tip = "Each character keeps its own group type. Left at none, the game's window is left as it is." },
     { header = "Answer for me", tab = "groups" },
     { key = "declineDuels",        label = "Decline duels", tab = "groups" },
     { key = "autoResurrect",       label = "Accept resurrection", tab = "groups",
@@ -134,6 +143,9 @@ local ROWS = {
       tip = "Takes the whole corpse the moment the loot is ready. With your bags full, only coin and currency are taken." },
     { slider = "fasterLootDelay", label = "Loot again after", tab = "comfort", sub = "fasterLoot", min = 0.1, max = 1, step = 0.05, fmt = "sec",
       tip = "How soon a second loot window is handled; lower is faster. Too low can take the same corpse twice." },
+    { key = "skipBindConfirm",  label = "Skip the Bind on Pickup warning", tab = "comfort",
+      tip = "Rolling Need, Greed or Disenchant on a Bind on Pickup item in a group, or looting one from the loot window, "
+         .. "goes through without asking whether to bind it to you. Hold shift when you click to get the question anyway." },
     { header = "Everyday", tab = "comfort" },
     { key = "autoDismount",     label = "Dismount and stand when needed", tab = "comfort" },
     { key = "skipCinematics",   label = "Skip cinematics", tab = "comfort" },
@@ -178,11 +190,6 @@ local ROWS = {
       tip = "What an item sells to a merchant for; a stack's worth for a stack in your bags." },
     { key = "tooltipIDs",       label = "Item and spell IDs", tab = "comfort",  sub = "tooltipExtras" },
 
-    { header = "Flight paths", tab = "travel" },
-    { key = "flight",           label = "Flight path timer", tab = "travel" },
-    { key = "flightCountdown",  label = "Countdown while flying", tab = "travel",  sub = "flight" },
-    { key = "flightTooltip",    label = "Time on the flight map", tab = "travel",  sub = "flight" },
-    { key = "flightSummary",    label = "Say the time in chat on landing", tab = "travel", sub = "flight" },
     { header = "World map", tab = "travel" },
     { key = "instanceMap",      label = "Dungeon and raid entrances", tab = "travel",
       tip = "An icon on the world map where each dungeon and raid is entered, on its zone's map and the continent's. "
@@ -225,6 +232,8 @@ local ROWS = {
     -- Not under "osd": it works whether or not the display is on.
     { key = "hideStatusBars",   label = "Hide game XP bars", tab = "osd",
       tip = "Makes the game's XP bar and status bar 2 see-through and click-through. The display can show XP instead." },
+    { key = "hideStatusBarsKeepXP", label = "Keep the XP bar", tab = "osd", sub = "hideStatusBars",
+      tip = "Leaves the game's own XP bar showing and hides only status bar 2 (the reputation bar)." },
     { key = "osdHideMinimap",   label = "Hide addons' minimap buttons", tab = "osd", sub = "osd",
       tip = "An addon put on the display loses its minimap button, so there is one way in, not two. Take it off the display, or untick this, and the button comes back." },
     { header = "Clock and alarm", tab = "osd" },
@@ -2027,53 +2036,6 @@ function ns.SetMinimapIconSize(size)
     pcall(snack.SetMinimapButtonSize, snack, size)
 end
 
--- The learned flight times as source, for pasting into ChairPlus/Flight.lua
--- over ns.flightDefaults. Reached from "/chair plus flights"; the menu button
--- that also opened it was removed once the times were hardcoded.
-function ns.ShowFlightTimes()
-    -- Called outright, not through an `and`: that truncates a multiple return
-    -- to one value and the count comes back nil.
-    local text, count
-    if ns.FlightExport then text, count = ns.FlightExport() end
-    if not text then
-        ns.Print("No flight times recorded yet.")
-        return
-    end
-
-    -- Parked on disk too. The write half of SavedVariables works on this
-    -- client even though the read half does not, so a /reload puts this where
-    -- it can be read straight out of the file.
-    if _G.ChairPlusDB then _G.ChairPlusDB.flightsHint = text end
-
-    if Chaircraft and Chaircraft.ShowTextBox then
-        -- Two-way: the box shows what is known and takes back whatever is in
-        -- it when Add is pressed, so the catalogue can be built up from other
-        -- characters' lists a paste at a time until it is hardcoded.
-        Chaircraft.ShowTextBox("Flight times", text, function(typed)
-            local added, skipped = ns.ImportFlightTimes(typed)
-            if not added then
-                ns.Print("|cffff5555Nothing imported:|r", tostring(skipped))
-                return
-            end
-            ns.Print(string.format(
-                "Added %d route(s)%s.", added,
-                (skipped or 0) > 0
-                    and (", left " .. skipped .. " already known alone") or ""))
-        end,
-        "Paste flight times from anywhere -- this list, another character's, or"
-            .. " straight out of SavedVariables -- then press Add. Routes you"
-            .. " already have are left alone.",
-        "Add")
-        ns.Print(count .. " route(s). Also saved to "
-            .. "|cffffd100ChairPlusDB.flightsHint|r in your SavedVariables.")
-    else
-        ns.Print(count .. " route(s):")
-        for line in text:gmatch("[^" .. string.char(10) .. "]+") do
-            print(line)
-        end
-    end
-end
-
 -------------------------------------------------------------------------------
 -- Slash commands
 -------------------------------------------------------------------------------
@@ -2170,13 +2132,10 @@ local function PrintHelp()
     print("  |cffffd100/chair plus bake|r - print current settings as code that survives a restart")
     print("  |cffffd100/chair plus keywords|r - the invite-on-keyword window")
     print("  |cffffd100/chair plus role|r - the role picked for this character, the role you have now, and what happened last")
-    print("  |cffffd100/chair plus flights|r - the learned flight times, as code")
-    print("  |cffffd100/chair plus flight probe|r - with a flight map open, why a "
-        .. "destination does or does not get a hardcoded time")
-    print("  |cffffd100/chair plus flight new|r - flown routes the hardcoded list is missing or has wrong")
     print("  |cffffd100/chair plus reset|r - back to defaults")
     print("  |cffffd100/chair plus api|r - which client APIs answered")
     print("  |cffffd100/chair plus lfg|r - with the group finder open, what it is built from")
+    print("  |cffffd100/chair plus playstyle|r - with the group finder's listing page open, how its group type is found and set")
 end
 
 local function SetNumber(key, raw, low, high, label)
@@ -2207,48 +2166,8 @@ local function Handler(input)
     elseif cmd == "bake" then
         PrintBake()
 
-    elseif cmd == "flights" then
-        ns.ShowFlightTimes()
-
     elseif cmd == "keywords" or cmd == "invite" then
         ns.ToggleKeywordPanel()
-
-    elseif cmd == "flight" then
-        local sub = (rest or ""):lower()
-        if sub == "unlock" then
-            ns.Set("flightLocked", false)
-            ns.Print("Flight timer unlocked -- drag it, then "
-                .. "|cffffd100/chair plus flight lock|r.")
-        elseif sub == "lock" then
-            ns.Set("flightLocked", true)
-            ns.Print("Flight timer locked.")
-        elseif sub == "probe" then
-            if ns.FlightProbe then ns.FlightProbe() end
-        elseif sub == "new" then
-            -- Flown routes the hardcoded list lacks or has wrong, shaped like
-            -- the list itself so they can be pasted straight into it.
-            local text, count
-            if ns.FlightCorrections then text, count = ns.FlightCorrections() end
-            if not text then
-                ns.Print("Every route flown so far matches the hardcoded list.")
-            elseif Chaircraft and Chaircraft.ShowTextBox then
-                Chaircraft.ShowTextBox("New flight times", text, nil,
-                    "Routes flown that the list is missing or has wrong. Press ctrl-A then ctrl-C to copy.")
-                ns.Print(count .. " route(s) to add to the flight list.")
-            else
-                for line in text:gmatch("[^" .. string.char(10) .. "]+") do print(line) end
-            end
-        elseif sub == "reset" then
-            ns.SetMany({ flightAnchor = ns.defaults.flightAnchor,
-                         flightRelAnchor = ns.defaults.flightRelAnchor,
-                         flightX = ns.defaults.flightX,
-                         flightY = ns.defaults.flightY })
-            ns.Print("Flight timer moved back to the top of the screen.")
-        else
-            ns.Print("Use |cffffd100/chair plus flight lock|r, "
-                .. "|cffffd100unlock|r, |cffffd100reset|r, |cffffd100new|r or "
-                .. "|cffffd100probe|r (with a flight map open).")
-        end
 
     elseif cmd == "cooldowns" or cmd == "cd" then
         if ns.CooldownsCommand then ns.CooldownsCommand(rest) end
@@ -2462,6 +2381,8 @@ local function Handler(input)
 
     elseif cmd == "lfg" then
         ns.LFGProbe()
+    elseif cmd == "playstyle" then
+        if ns.ProbePlaystyle then ns.ProbePlaystyle() end
 
     elseif cmd == "api" then
         for name, source in pairs(ns.apiSource) do

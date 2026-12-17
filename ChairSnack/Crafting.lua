@@ -31,9 +31,12 @@ local POLL = 1   -- seconds between checks
 -- recipes:     recipes that need it, tried in order.
 -- spells:      the profession's spell ranks; any one known gives the button.
 local STATIONS = {
-    { key = "anvil", label = "Anvil: Blacksmithing", requirement = "Anvil",
+    -- Only the ranks that open the window. Weaponsmith, Armorsmith and the
+    -- Master ...smith specialisations are passive: picked as "the highest
+    -- rank known" they gave a button that did nothing.
+    { key = "anvil", label = "Anvil: Blacksmithing", requirement = "Anvil", profession = "blacksmithing",
       recipes = { 3328, 2663, 2662, 2665 },        -- Rough Bronze Shoulders, Copper Bracers...
-      spells = { 2018, 3100, 3538, 9785, 9787, 9788, 17039, 17040, 17041 } },
+      spells = { 2018, 3100, 3538, 9785 } },
     { key = "forge", label = "Forge: Smelting", requirement = "Forge",
       recipes = { 2657, 3304, 2659, 3307, 3308 },  -- Smelt Copper, Tin, Bronze, Iron, Gold
       spells = { 2656 } },
@@ -125,6 +128,31 @@ local function Known(spellID)
     return false
 end
 
+-- A specialisation has its own icon: a Weaponsmith's Blacksmithing button
+-- shows the Weaponsmith icon, a Master Hammersmith's the Master Hammersmith
+-- one. The button still casts the profession; only the picture follows the
+-- specialisation. Most specific first.
+local SPECIALISATIONS = {
+    -- Master Swordsmith, Master Hammersmith, Master Axesmith, Weaponsmith, Armorsmith
+    blacksmithing = { 17039, 17040, 17041, 9787, 9788 },
+    -- Dragonscale, Elemental, Tribal
+    leatherworking = { 10656, 10658, 10660 },
+    -- Gnomish Engineer, Goblin Engineer
+    engineering = { 20219, 20222 },
+}
+
+-- The icon for a profession's button: its specialisation's when this
+-- character has one, otherwise the icon given.
+function addon.ProfessionIcon(profession, icon)
+    for _, spellID in ipairs(SPECIALISATIONS[profession] or {}) do
+        if Known(spellID) then
+            local _, _, specIcon = GetSpellInfo(spellID)
+            if specIcon then return specIcon end
+        end
+    end
+    return icon
+end
+
 -- The profession spell this character knows for a station: name, icon, ID.
 local function ProfessionSpell(station)
     for i = #station.spells, 1, -1 do
@@ -153,9 +181,14 @@ function addon:UpdateCraftingBar()
     local grid = self:GetGrid(self.CRAFT_GRID_ID)
     if not grid then return false end
 
+    -- The icon counts as a change too: learning a specialisation redraws it.
+    local function Key(itemData)
+        if type(itemData) ~= "table" then return false end
+        return tostring(itemData.slotKey) .. ":" .. tostring(itemData.iconOverride)
+    end
     local previous = {}
     for i, itemData in ipairs(grid.items) do
-        previous[i] = type(itemData) == "table" and itemData.slotKey or false
+        previous[i] = Key(itemData)
     end
 
     local items, selection = {}, {}
@@ -172,7 +205,7 @@ function addon:UpdateCraftingBar()
                     isSpell = true,
                     spellID = id,
                     spellName = name,
-                    iconOverride = icon,
+                    iconOverride = addon.ProfessionIcon(station.profession, icon),
                     hideOnZero = false,
                     showInCombat = false,
                     hideCount = true,
@@ -187,7 +220,7 @@ function addon:UpdateCraftingBar()
 
     if #items ~= #previous then return true end
     for i, itemData in ipairs(items) do
-        if itemData.slotKey ~= previous[i] then return true end
+        if Key(itemData) ~= previous[i] then return true end
     end
     return false
 end

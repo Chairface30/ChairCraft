@@ -11,6 +11,15 @@
 local suiteName, Chaircraft = ...
 
 Chaircraft.WHATS_NEW = {
+    ["1.17.0"] = {
+        title = "Flyout trays and group type",
+        lines = {
+            "ChairSnack: Toys, Pets and Crafts flyout bars, one button each that opens a tray.",
+            "Group finder: filter by group type, hide groups that already have your role, and pick a group type for each character to start your listings at.",
+            "Keep the XP bar: hide only status bar 2. Skip the Bind on Pickup warning. The flight timer is gone.",
+            "Fixed: ChairIgnore's \"Why?\" prompt, and the crafting bar's Blacksmithing button for specialised blacksmiths.",
+        },
+    },
     ["1.16.0"] = {
         title = "Group role",
         lines = {

@@ -3,7 +3,7 @@
 ## Notes: ChairPlus, ChairAuras, ChairSnack, ChairTracker and ChairIgnore in one addon, under one menu. Type /chair.
 ## Author: Chairface Chippendale
 ## IconTexture: Interface\AddOns\Chaircraft\ChairSnack\minimap
-## Version: 1.16.0
+## Version: 1.17.0
 ## SavedVariables: ChairPlusDB, ChairAurasDB, SnapSnackDB, WOWFTrackerAccountDB, ChairIgnoreDB
 ## SavedVariablesPerCharacter: WOWFTrackerDB, ChairIgnoreCharDB
 
@@ -35,8 +35,6 @@ ChairPlus\Vendor.lua
 ChairPlus\Restock.lua
 ChairPlus\Cooldowns.lua
 ChairPlus\Loot.lua
-ChairPlus\FlightData.lua
-ChairPlus\Flight.lua
 ChairPlus\Camera.lua
 ChairPlus\SelfHighlight.lua
 ChairPlus\Tracking.lua
@@ -52,6 +50,7 @@ ChairPlus\Mail.lua
 ChairPlus\Social.lua
 ChairPlus\Invite.lua
 ChairPlus\Role.lua
+ChairPlus\Playstyle.lua
 ChairPlus\LFG.lua
 ChairPlus\Movers.lua
 ChairPlus\Backup.lua
@@ -88,6 +87,7 @@ ChairSnack\ItemData.lua
 ChairSnack\Items.lua
 ChairSnack\AutoBar.lua
 ChairSnack\Crafting.lua
+ChairSnack\Flyouts.lua
 ChairSnack\BuffFood.lua
 ChairSnack\Grid.lua
 ChairSnack\Config.lua

@@ -23,6 +23,9 @@ local GetShowInCombatFromData = addon.GetShowInCombatFromData
 local bindingModeFrame = nil
 local minimapButton = nil
 
+-- How many of a flyout's entries its button's tooltip names.
+local FLYOUT_TOOLTIP_LINES = 20
+
 -- Only reached on a build with no SetPortraitTexture. Tame Beast's icon has
 -- been in the game since vanilla, so it is a safe stand-in for "your pet".
 local PET_BADGE_FALLBACK = "Interface\\Icons\\Ability_Hunter_BeastTaming"
@@ -355,8 +358,16 @@ local function CreateItemButton(parent, gridID, buttonIndex)
             GameTooltip:AddLine(data.tooltipTitle or "", 1, 0.82, 0)
             GameTooltip:AddLine("Click to expand", 0.8, 0.8, 0.8)
             GameTooltip:AddLine(" ")
+            -- A toy or pet tray can hold hundreds; the tooltip names the first.
+            local shown = 0
             for _, spell in ipairs(data.flyout) do
+                if shown == FLYOUT_TOOLTIP_LINES then
+                    GameTooltip:AddLine("...and " .. (#data.flyout - shown) .. " more",
+                                        0.5, 0.5, 0.5)
+                    break
+                end
                 GameTooltip:AddLine(spell.name, 0.7, 0.7, 0.7)
+                shown = shown + 1
             end
             GameTooltip:Show()
             return
@@ -618,6 +629,8 @@ local openFlyout = nil
 -- Hovering holds it open: reading a list of a dozen portals takes longer than
 -- picking from a list of two, and the countdown restarts when you leave.
 local FLYOUT_TIMEOUT = 10
+-- A tray wraps into a second column only past this many entries.
+local FLYOUT_MIN_ROWS = 10
 local FLYOUT_FADE = 0.4
 local flyoutTimer = nil
 
@@ -700,6 +713,37 @@ local function BuildFlyout(button, entries, db)
     local size = db.iconSize
     local padding = db.padding
 
+    -- A long list wraps into columns, so a hundred toys don't run off the top
+    -- of the screen. Up to ten stays one column, as the portal trays always were.
+    local count = #entries
+    -- Toys, pets and crafts: entry 1 sits next to the button. The portal
+    -- trays keep their top-down order.
+    local nearestFirst = type(button.itemData) == "table" and button.itemData.nearestFirst
+
+    -- How tall a column gets: the bar's own setting for the toys, pets and
+    -- crafts trays, otherwise ten (or the square root of a long list).
+    local rows
+    if nearestFirst then
+        rows = tonumber(db.flyoutRows) or FLYOUT_MIN_ROWS
+    else
+        rows = math.max(FLYOUT_MIN_ROWS, math.ceil(math.sqrt(count)))
+    end
+    local screen = UIParent and UIParent.GetHeight and UIParent:GetHeight()
+    if type(screen) == "number" and screen > 0 then
+        rows = math.min(rows, math.max(1, math.floor((screen - 60) / (size + padding))))
+    end
+    rows = math.max(1, math.min(math.floor(rows), math.max(count, 1)))
+    local columns = math.max(1, math.ceil(count / rows))
+    -- Balanced: 25 entries at most 10 tall are three columns of 9, 8 and 8,
+    -- not 10, 10 and 5. The first columns take the odd ones.
+    local base, extra = 0, 0
+    if nearestFirst then
+        base = math.max(1, math.floor(count / columns))
+        extra = count - base * columns
+        rows = base + ((extra > 0) and 1 or 0)
+    end
+    tray.owner = button
+
     for index, entry in ipairs(entries) do
         local spellButton = tray.buttons[index]
         if not spellButton then
@@ -728,10 +772,26 @@ local function BuildFlyout(button, entries, db)
             spellButton.highlight:SetAllPoints()
             spellButton.highlight:SetColorTexture(1, 1, 1, 0.25)
 
+            -- A star marks a favorite: the yellow raid target star, a texture
+            -- every client since vanilla has, so it can't be missing here.
+            spellButton.favoriteMark = spellButton:CreateTexture(nil, "OVERLAY", nil, 5)
+            spellButton.favoriteMark:SetSize(14, 14)
+            spellButton.favoriteMark:SetPoint("TOPLEFT", 1, -1)
+            spellButton.favoriteMark:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+            spellButton.favoriteMark:Hide()
+
             spellButton:SetScript("OnEnter", function(self)
                 HoldFlyoutOpen()
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                if self.entryKind == "item" and self.entryItemID then
+                local shown = false
+                if self.entryKind == "toy" and self.entryItemID and GameTooltip.SetToyByItemID then
+                    shown = pcall(GameTooltip.SetToyByItemID, GameTooltip, self.entryItemID)
+                elseif self.entryKind == "pet" and self.entryPetID and GameTooltip.SetCompanionPet then
+                    shown = pcall(GameTooltip.SetCompanionPet, GameTooltip, self.entryPetID)
+                end
+                if shown then
+                    -- Filled by the game.
+                elseif (self.entryKind == "item" or self.entryKind == "toy") and self.entryItemID then
                     GameTooltip:SetHyperlink("item:" .. self.entryItemID)
                 else
                     GameTooltip:AddLine(self.entryName or "", 1, 0.82, 0)
@@ -739,36 +799,96 @@ local function BuildFlyout(button, entries, db)
                         GameTooltip:AddLine(self.entrySubtitle, 0.6, 0.6, 0.6)
                     end
                 end
+                if self.entry and self.entry.canFavorite then
+                    GameTooltip:AddLine(self.entry.favorite
+                        and "Middle-click: no longer a favorite"
+                        or "Middle-click: favorite (sits next to the button)", 0.4, 0.8, 1.0)
+                end
                 GameTooltip:Show()
             end)
             spellButton:SetScript("OnLeave", function()
                 GameTooltip:Hide()
                 StartFlyoutTimer()
             end)
-            spellButton:HookScript("PostClick", CloseFlyout)
+            spellButton:HookScript("PostClick", function(self, mouseButton)
+                -- Middle-click favorites a toy or pet. The tray stays open
+                -- and is redrawn with it moved next to the button.
+                if mouseButton == "MiddleButton" and self.entry and self.entry.canFavorite then
+                    addon.ToggleFlyoutFavorite(self.entry)
+                    return
+                end
+                -- A pet has no secure action: summoning one is an ordinary call.
+                if self.entryKind == "pet" or self.entryKind == "companion" then
+                    addon.SummonFlyoutPet(self.entry)
+                end
+                CloseFlyout()
+            end)
 
             tray.buttons[index] = spellButton
         end
 
         spellButton:SetSize(size, size)
         spellButton:ClearAllPoints()
+        local column, row
+        if nearestFirst then
+            -- Up each column from the bottom, starting with the column over
+            -- the button, so the first entries (the favorites) are closest.
+            local i, tall = index - 1, base + 1
+            local up
+            if i < extra * tall then
+                column, up = math.floor(i / tall), i % tall
+            else
+                i = i - extra * tall
+                column, up = extra + math.floor(i / base), i % base
+            end
+            row = rows - 1 - up
+        else
+            column = math.floor((index - 1) / rows)
+            row = (index - 1) % rows
+        end
         spellButton:SetPoint("TOPLEFT", tray, "TOPLEFT",
-                             4, -4 - (index - 1) * (size + padding))
+                             4 + column * (size + padding), -4 - row * (size + padding))
         local kind = entry.kind or "spell"
+        spellButton.entry = entry
         spellButton.entryKind = kind
         spellButton.entryName = entry.name
         spellButton.entryItemID = entry.itemID
+        spellButton.entryPetID = entry.petID
         spellButton.entrySubtitle = entry.subtitle
         spellButton.icon:SetTexture(entry.icon)
 
-        -- Clear the other kind first: these buttons are pooled, and a leftover
+        -- Clear every kind first: these buttons are pooled, and a leftover
         -- spell attribute would win over the item one.
         spellButton:SetAttribute("spell", nil)
         spellButton:SetAttribute("item", nil)
-        spellButton:SetAttribute("type", kind)
-        -- The item action resolves a NAME through UseItemByName; "item:<id>"
-        -- silently does nothing, the same trap the main buttons hit.
-        spellButton:SetAttribute(kind, entry.name)
+        spellButton:SetAttribute("toy", nil)
+        -- Middle-click is for favoriting, so its secure action is a no-op
+        -- rather than using the toy or item.
+        if entry.canFavorite then
+            spellButton:SetAttribute("type3", "macro")
+            spellButton:SetAttribute("macrotext3", "")
+        else
+            spellButton:SetAttribute("type3", nil)
+            spellButton:SetAttribute("macrotext3", nil)
+        end
+        if entry.favorite and entry.canFavorite then
+            spellButton.favoriteMark:Show()
+        else
+            spellButton.favoriteMark:Hide()
+        end
+        if kind == "toy" then
+            -- By item ID, the way the Toy Box's own buttons do it.
+            spellButton:SetAttribute("type", "toy")
+            spellButton:SetAttribute("toy", entry.itemID)
+        elseif kind == "pet" or kind == "companion" then
+            -- Summoned from PostClick; the secure click itself does nothing.
+            spellButton:SetAttribute("type", nil)
+        else
+            spellButton:SetAttribute("type", kind)
+            -- The item action resolves a NAME through UseItemByName; "item:<id>"
+            -- silently does nothing, the same trap the main buttons hit.
+            spellButton:SetAttribute(kind, entry.name)
+        end
 
         if entry.count then
             spellButton.count = spellButton.count
@@ -787,9 +907,15 @@ local function BuildFlyout(button, entries, db)
         tray.buttons[index]:Hide()
     end
 
-    tray:SetSize(size + 8, #entries * size + (#entries - 1) * padding + 8)
+    tray:SetSize(columns * size + (columns - 1) * padding + 8,
+                 rows * size + (rows - 1) * padding + 8)
     tray:ClearAllPoints()
-    tray:SetPoint("BOTTOM", button, "TOP", 0, 4)
+    if nearestFirst then
+        -- The first column straight over the button, the rest to its right.
+        tray:SetPoint("BOTTOMLEFT", button, "TOPLEFT", -4, 4)
+    else
+        tray:SetPoint("BOTTOM", button, "TOP", 0, 4)
+    end
     return tray
 end
 
@@ -812,6 +938,20 @@ function addon.ToggleFlyout(button, entries)
     tray:Show()
     openFlyout = tray
     StartFlyoutTimer()
+end
+
+-- Redraws the open tray with a new list (after a favorite moved), keeping it
+-- open. Its buttons are secure, so not in combat; the new order then shows the
+-- next time it opens.
+function addon.RedrawOpenFlyout(entries)
+    if not openFlyout or not openFlyout:IsShown() or not openFlyout.owner then return false end
+    if not entries or #entries == 0 or InCombatLockdown() then return false end
+    local button = openFlyout.owner
+    local db = addon:GetGrid(button.gridID)
+    if not db then return false end
+    BuildFlyout(button, entries, db)
+    HoldFlyoutOpen()
+    return true
 end
 
 -- Every usable candidate for this button's potion slot, best first, as flyout
@@ -948,6 +1088,14 @@ local function RefreshLiveButton(button, db)
         -- is the thing worth looking at.
         button.icon:SetDesaturated(remaining ~= nil)
         button.desaturate:Hide()
+    elseif isTable and itemData.flyout then
+        -- A flyout is not a stack either: its number is how many entries the
+        -- tray holds, and it never runs out. Counted as an item, it read as 0,
+        -- red and greyed, until the next full redraw.
+        button.count:SetText(#itemData.flyout)
+        button.count:SetTextColor(1, 1, 1)
+        button.icon:SetDesaturated(false)
+        button.desaturate:Hide()
     elseif isTable and itemData.hideCount then
         -- Teleports are not stacks, and a worn item counts as zero in the bags,
         -- so a number here would be noise or an outright lie.
@@ -1073,6 +1221,8 @@ local function UpdateButtonAppearance(button, itemData, db)
             button.flyoutArrow:Show()
             button.needsSetupIcon:Hide()
             button.count:SetText(#itemData.flyout)
+            -- The button may last have held a stack at 0, drawn red.
+            button.count:SetTextColor(1, 1, 1)
         elseif itemData.countOverride then
             button.flyoutArrow:Hide()
             button.needsSetupIcon:Hide()

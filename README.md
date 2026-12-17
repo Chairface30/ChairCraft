@@ -86,12 +86,6 @@ ChairCraft also publishes its own launcher, so other bar addons can show a chair
 **Profession cooldowns**
 - Transmutes, Mooncloth and the Salt Shaker on every character, recorded when you cast them. An OSD item, an optional ready notice, and `/chair cooldowns`.
 
-**Flight paths**
-- A countdown while flying, and the flight time on each destination on the flight map.
-- More than 2,000 routes, for both factions, are built in.
-- Every flight is still timed in the background. A route the built-in list lacks, or has wrong, is learned the first time you fly it.
-- `/chair plus flight new` lists what you have learned, formatted to paste straight into the list.
-
 **Waypoint arrow**
 - A large arrow pointing at the quest you selected or your map pin.
 - Several styles, colors (by direction or custom), distance and quest name, size and opacity.
@@ -112,7 +106,8 @@ ChairCraft also publishes its own launcher, so other bar addons can show a chair
 - Faster auto loot.
 - Max camera zoom.
 - Player filters (class, role, level) in the group finder.
-- Hide the game's XP bar and status bar 2.
+- A group type (Learning, Relaxed, Competitive, Carry offered) for each character, preselected when you list in the group finder.
+- Hide the game's XP bar and status bar 2, or only status bar 2.
 - Drag the character panel, bags, bank, auction house, professions, map and quest log, spellbook, talents, mail and other Blizzard windows by their headers. Their positions are remembered.
 - On the **Home** page: the minimap icon, copying settings from another character, and **backing up every setting** as one line of text to keep or paste onto another character.
 
@@ -141,6 +136,8 @@ Built to work like WeakAuras, as far as WoW Forever allows:
 - Configurable grids of consumables, built from what is actually in your bags.
 - Automatic bars pick your best food and water, buff food, hearthstone-style recalls, pet food and ammo.
 - **Crafting bar** (*Beta*): a profession's button appears while you stand at its station: Blacksmithing at an anvil, Smelting at a forge, Cooking at a cooking fire. `/chair snack crafting` says what it sees.
+- **Toys, Pets and Crafts flyout bars** (*Beta*): one button each that opens a tray of every toy you own, your companion pets, or every profession window you can open (Cooking, Smelting, Alchemy and the rest, plus any other window you open once, such as fishing's bait and tackle). `/chair snack toys`, `/chair snack pets` and `/chair snack crafts` list them. Middle-click a toy or pet to star it as a favorite, next to the button.
+- **Slow fall on the teleport bar**: with a transporter on hand, the Parachute Cloak, Olaf's All Purpose Shield, the SAF-T Disposable Parachute and the Ultralight Goblin Glider, for when it misfires.
 - A keybind mode, and a minimap button.
 
 ## ChairTracker: reputation and skills
@@ -177,8 +174,6 @@ The `.tests` folder has an offline harness for each part. It runs the real Lua f
 ```
 python .tests/chaircraft_test.py
 ```
-
-To rebuild the flight times from the source list, run `.tests/tools/import_flight_times.py`.
 
 ## Credits
 

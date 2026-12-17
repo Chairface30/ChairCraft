@@ -23,7 +23,6 @@ local QUICK = {
     { key = "sellJunk" },
     { key = "repairGear" },
     { key = "fasterLoot" },
-    { key = "flight" },
     { key = "arrow" },
     { key = "maxCameraZoom" },
     { key = "declineDuels" },

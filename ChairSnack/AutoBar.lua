@@ -1274,13 +1274,19 @@ local TELEPORT_GROUPS = {
         30544,  -- Ultrasafe Transporter: Toshley's Station
         30542,  -- Dimensional Ripper - Area 52
     },
-    parachute = {},  -- detected, see ParachuteGroup
+    parachute = {},  -- slow fall items, see SlowFallGroup
 }
 
--- Supplement to the detection below, for anything it misses.
-local PARACHUTE_ITEM_IDS = {
-    [32757] = true,  -- Parachute Cloak
+-- Slow fall: what saves you when a transporter drops you from the sky. The
+-- slot keeps its old key, "parachute", so a setting saved for it still holds.
+-- Anything else that casts the same spell as one of these counts too.
+local SLOWFALL_ITEM_IDS = {
+    [10518] = true,   -- Parachute Cloak
+    [9404] = true,    -- Olaf's All Purpose Shield
+    [260810] = true,  -- SAF-T Disposable Parachute (Forever engineering)
+    [260825] = true,  -- Ultralight Goblin Glider (Forever engineering)
 }
+addon.SLOWFALL_ITEM_IDS = SLOWFALL_ITEM_IDS
 
 local HEARTHSTONE_ITEM_ID = 6948
 
@@ -1390,33 +1396,40 @@ local function HearthstoneGroup(owned)
     return plain and { { itemID = plain } } or {}
 end
 
--- Cloaks that can be used, not merely worn -- which in this era means the
--- engineering Parachute Cloak.
+-- Every slow fall item carried or worn: the ones listed above, and anything
+-- whose use spell is one of theirs.
 --
--- Detected from the equip slot plus having a use effect rather than by item ID:
--- ordinary cloaks have no use spell, and a wrong hardcoded ID would leave the
--- button silently missing with nothing to point at.
-local function ParachuteGroup(owned)
-    local found, seen = {}, {}
+-- This used to take any cloak with a use effect, which caught the Parachute
+-- Cloak only because its listed ID was wrong, and would have caught any other
+-- cloak with an on-use too.
+local function SlowFallGroup(owned)
+    local spells = {}
+    for itemID in pairs(SLOWFALL_ITEM_IDS) do
+        local _, spellID = GetItemSpell(itemID)
+        if spellID then spells[spellID] = true end
+    end
 
+    local found = {}
     for itemID in pairs(owned) do
-        local matches = PARACHUTE_ITEM_IDS[itemID] or false
-
-        if not matches and GetItemInfoInstant then
-            local _, _, _, equipLoc = GetItemInfoInstant(itemID)
-            if equipLoc == "INVTYPE_CLOAK" and GetItemSpell(itemID) then
-                matches = true
-            end
+        local matches = SLOWFALL_ITEM_IDS[itemID] or false
+        if not matches and next(spells) then
+            local _, spellID = GetItemSpell(itemID)
+            matches = spellID ~= nil and spells[spellID] == true
         end
-
-        if matches and not seen[itemID] then
-            seen[itemID] = true
-            table.insert(found, itemID)
-        end
+        if matches then table.insert(found, itemID) end
     end
 
     table.sort(found)
     return found
+end
+
+-- Whether an item goes in an equipment slot (the cloak, the shield) or is
+-- used straight from the bag.
+local function IsEquippable(itemID)
+    if not GetItemInfoInstant then return false end
+    local _, _, _, equipLoc = GetItemInfoInstant(itemID)
+    return type(equipLoc) == "string" and equipLoc ~= ""
+        and equipLoc ~= "INVTYPE_NON_EQUIP_IGNORE" and equipLoc ~= "INVTYPE_NON_EQUIP"
 end
 
 -- Every mage teleport and portal the character actually knows, split by which
@@ -1541,9 +1554,9 @@ function addon:UpdateTeleportBar()
             return { itemID = itemID, name = itemName, icon = itemIcon }
         end
 
-        -- The Parachute Cloak only earns a slot when a transporter is also on
-        -- hand: its job here is surviving a teleporter malfunction, so on its
-        -- own it is not a teleport at all.
+        -- Slow fall only earns a slot when a transporter is also on hand: its
+        -- job here is surviving a teleporter malfunction, so on its own it is
+        -- not a teleport at all.
         local hasTransporter = false
         for _, itemID in ipairs(TELEPORT_GROUPS.engineering) do
             if owned[itemID] then hasTransporter = true break end
@@ -1555,7 +1568,7 @@ function addon:UpdateTeleportBar()
                 if group == "hearthstone" then
                     candidates = HearthstoneGroup(owned)
                 elseif group == "parachute" then
-                    candidates = hasTransporter and ParachuteGroup(owned) or {}
+                    candidates = hasTransporter and SlowFallGroup(owned) or {}
                 else
                     candidates = TELEPORT_GROUPS[group]
                 end
@@ -1579,8 +1592,9 @@ function addon:UpdateTeleportBar()
                         if group == "parachute" then
                             local itemName = GetItemInfo(itemID)
                             local isWorn = worn[itemID] or false
-                            if itemName then
-                                -- One button, two states. The bar rebuilds on
+                            if itemName and (isWorn or IsEquippable(itemID)) then
+                                -- Worn to be used (the cloak, the shield): one
+                                -- button, two states. The bar rebuilds on
                                 -- PLAYER_EQUIPMENT_CHANGED, so clicking to
                                 -- equip flips it to the use action by itself.
                                 extra = {
@@ -1588,9 +1602,17 @@ function addon:UpdateTeleportBar()
                                         and ("/use " .. itemName)
                                         or ("/equip " .. itemName),
                                     notReady = not isWorn,
+                                    needsEquip = not isWorn,
                                     tooltipHint = isWorn
-                                        and "Click to open the parachute"
-                                        or "Click to equip, then click again to open",
+                                        and "Click to slow your fall"
+                                        or "Click to equip, then click again to slow your fall",
+                                }
+                            elseif itemName then
+                                -- Used from the bag, and some are used up: the
+                                -- count is worth showing.
+                                extra = {
+                                    hideCount = false,
+                                    tooltipHint = "Click to slow your fall",
                                 }
                             end
                         end
@@ -1598,6 +1620,7 @@ function addon:UpdateTeleportBar()
                         local entry = AddItem(itemID, extra)
                         if entry then
                             entry.worn = worn[itemID] or false
+                            entry.needsEquip = extra and extra.needsEquip or false
                             table.insert(picked, entry)
                         end
                     end
@@ -1975,7 +1998,8 @@ function addon:UpdateAutoBars()
     for _, updater in ipairs({ "UpdateAutoBar", "UpdateBuffFoodBar",
                                "UpdatePotionBar", "UpdateAmmoBar",
                                "UpdateTeleportBar", "UpdateEnchantBar",
-                               "UpdateCraftingBar" }) do
+                               "UpdateCraftingBar", "UpdateToyBar",
+                               "UpdatePetBar", "UpdateCraftWindowBar" }) do
         local ok, result = pcall(self[updater], self)
         if ok then
             changed = changed or result

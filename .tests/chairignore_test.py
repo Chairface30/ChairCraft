@@ -339,6 +339,14 @@ rt.execute("C_FriendList.DelIgnore('Second Test') NOW = NOW + 5 C_FriendList.Add
 check("unignored and ignored again by hand, the reason is kept too",
       ev("NS.Find('Second Test').note") == "spams trade"
       and ev("ChairIgnoreReason == nil or not ChairIgnoreReason:IsShown()") is True)
+rt.execute("C_FriendList.DelIgnore('Oldfoe Test') NOW = NOW + 5 C_FriendList.AddIgnore('Oldfoe Test')")
+check("ignored again by hand with no reason yet: the prompt asks for one",
+      ev("ChairIgnoreReason ~= nil and ChairIgnoreReason:IsShown()") is True
+      and "Oldfoe" in (ev("ChairIgnoreReason.title:GetText()") or ""))
+rt.execute("ChairIgnoreReason:Hide() GAME = { 'Oldfoe Test' } EVENT('IGNORELIST_UPDATE') "
+           "GAME = { 'Oldfoe Test', 'Second Test' } EVENT('IGNORELIST_UPDATE')")
+check("a name the list sync brings back is still not asked about",
+      ev("not ChairIgnoreReason:IsShown()") is True)
 rt.execute("NS.Remove('Second Test') EVENT('IGNORELIST_UPDATE') NS.Add('Second Test')")
 check("taken off in ChairIgnore itself, the reason goes with them", ev("NS.Find('Second Test').note") is None)
 
@@ -875,6 +883,37 @@ check("the menu's search can find ChairIgnore's tabs and options",
       "ChairIgnore: Chat filters" in labels and "Turn on ChairIgnore" in labels, labels)
 rt.execute("for _, e in ipairs(NS.SearchEntries()) do if e.label == 'ChairIgnore: Chat filters' then e.open() end end")
 check("and opening one goes to its tab", ev("ChairIgnoreWindow.pages.filters:IsShown()") is True)
+
+print("\nRealm the client will not give")
+# Some builds give addons no realm name. Names saved then ended in a bare
+# hyphen and were never asked about; the realm now comes from what the list
+# already knows.
+rt, ev = fresh("""
+function GetNormalizedRealmName() return nil end
+function GetRealmName() return nil end
+ChairIgnoreDB = { settings = { enabled = true }, players = {
+    ["madazz bloodfang-"] = { name = "Madazz Bloodfang-", added = 1 },
+    ["old foe-homerealm"] = { name = "Old Foe-HomeRealm", added = 1, note = "rude" } },
+  dropped = { ["gik guch-homerealm"] = { name = "Gik Guch-HomeRealm", added = 1, dropped = 2 } },
+  removed = { ["gik guch-homerealm"] = 2 } }
+""", on=False)
+check("names saved with no realm get the one the list carries",
+      ev("ChairIgnoreDB.players['madazz bloodfang-']") is None
+      and ev("ChairIgnoreDB.players['madazz bloodfang-homerealm'].name") == "Madazz Bloodfang-HomeRealm")
+check("a name read without a realm gets it too", ev("NS.FullName('Shell Shock')") == "Shell Shock-HomeRealm")
+check("a stored bare-hyphen name still reads as a name", ev("NS.FullName('Shell Shock-')") == "Shell Shock-HomeRealm")
+rt.execute("C_FriendList.AddIgnore('Shell Shock')")
+check("ignored by hand with no realm readable: the prompt asks why",
+      ev("ChairIgnoreReason ~= nil and ChairIgnoreReason:IsShown()") is True
+      and "Shell Shock" in (ev("ChairIgnoreReason.title:GetText()") or ""))
+rt.execute("ChairIgnoreReason.box:SetText('spams') ChairIgnoreReason.save._scripts.OnClick()")
+check("and the reason is saved", ev("NS.Find('Shell Shock').note") == "spams")
+
+print("\nOne prompt per ignore")
+rt, ev = fresh()
+rt.execute("NS.OnIgnoredNormally('Twice Test') NS.OnIgnoredNormally('Twice Test-HomeRealm')")
+rt.execute("ChairIgnoreReason:Hide()")
+check("reported twice, asked once", ev("ChairIgnoreReason:IsShown()") is False)
 
 print("")
 if failures:

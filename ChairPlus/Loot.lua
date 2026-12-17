@@ -93,3 +93,64 @@ ns.RegisterModule("fasterLoot", {
         end
     end,
 })
+
+-------------------------------------------------------------------------------
+-- Bind on Pickup warning
+-------------------------------------------------------------------------------
+-- Rolling Need or Greed on a Bind on Pickup item in a group asks "this will
+-- bind it to you, are you sure?" every time (and Disenchant asks the same).
+-- Looting one straight from the loot window asks too. With this on, the
+-- question is answered yes as soon as the game asks it: the roll you clicked
+-- goes in, or the item is taken.
+--
+-- It answers through the game's own confirm calls, ConfirmLootRoll and
+-- ConfirmLootSlot, which are not protected, and never clicks the dialog's
+-- button (clicking popup buttons from addon code is what broke other dialogs
+-- for the enchant feature). The dialog is then put away. Holding shift when
+-- you click leaves the question up for you to answer.
+
+local bindFrame
+
+local function Shift()
+    local ok, down = pcall(_G.IsShiftKeyDown)
+    return (ok and down) and true or false
+end
+
+local function HidePopup(which)
+    if type(_G.StaticPopup_Hide) == "function" then pcall(_G.StaticPopup_Hide, which) end
+end
+
+local function OnBindEvent(_, event, arg1, arg2)
+    if Shift() then return end
+    if event == "LOOT_BIND_CONFIRM" then
+        local confirm = _G.ConfirmLootSlot
+        if type(confirm) == "function" and pcall(confirm, arg1) then
+            HidePopup("LOOT_BIND")
+        end
+    else
+        -- CONFIRM_LOOT_ROLL and CONFIRM_DISENCHANT_ROLL: (rollID, rollType).
+        -- The roll type is the button that was clicked, handed back as is.
+        local confirm = _G.ConfirmLootRoll
+        if type(confirm) == "function" and pcall(confirm, arg1, arg2) then
+            HidePopup("CONFIRM_LOOT_ROLL")
+        end
+    end
+end
+
+ns.RegisterModule("skipBindConfirm", {
+    title = "Skip the Bind on Pickup warning",
+    desc = "Roll on or loot a Bind on Pickup item without being asked to confirm.",
+    Apply = function(enabled)
+        if not bindFrame then
+            bindFrame = CreateFrame("Frame")
+            bindFrame:SetScript("OnEvent", OnBindEvent)
+        end
+        bindFrame:UnregisterAllEvents()
+        if enabled then
+            -- One at a time: an event this client lacks must not stop the rest.
+            pcall(bindFrame.RegisterEvent, bindFrame, "CONFIRM_LOOT_ROLL")
+            pcall(bindFrame.RegisterEvent, bindFrame, "CONFIRM_DISENCHANT_ROLL")
+            pcall(bindFrame.RegisterEvent, bindFrame, "LOOT_BIND_CONFIRM")
+        end
+    end,
+})
