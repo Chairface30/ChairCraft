@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## ChairCraft v1.17.1: XP bars stay hidden
 
 **Fixed**
-- **Hide game XP bars** works again after logging in or `/reload`. The game could put the bars back after login in a way ChairCraft didn't catch, and they stayed until you toggled the checkbox. Not yet confirmed in game.
+- **Hide game XP bars** works again after logging in or `/reload`. The game could put the bars back after login in a way ChairCraft didn't catch, and they stayed until you toggled the checkbox. Confirmed in game.
 
 ## ChairCraft v1.17.0: Flyout trays and group type
 

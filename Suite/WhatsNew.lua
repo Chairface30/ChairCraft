@@ -11,6 +11,12 @@
 local suiteName, Chaircraft = ...
 
 Chaircraft.WHATS_NEW = {
+    ["1.17.1"] = {
+        title = "XP bars stay hidden",
+        lines = {
+            "Fixed: Hide game XP bars now keeps them hidden after logging in or /reload, without toggling the checkbox.",
+        },
+    },
     ["1.17.0"] = {
         title = "Flyout trays and group type",
         lines = {
