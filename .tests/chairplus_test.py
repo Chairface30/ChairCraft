@@ -4641,7 +4641,25 @@ MainStatusTrackingBarContainer:SetAlpha(1)
 """)
 check("after a reload, the client putting the XP bar back does not bring it back",
       rt.eval("MainStatusTrackingBarContainer:GetAlpha()") == 0, rt.eval("MainStatusTrackingBarContainer:GetAlpha()"))
+# 2026-12-20: the client can put the alpha back without the hooked SetAlpha
+# (an animation, a layout pass), and the bar stayed until the box was
+# toggled. The watcher puts it back within a fraction of a second.
+rt.execute('rawset(MainStatusTrackingBarContainer, "_alpha", 1) for i = 1, 3 do DRIVER_TICK() end')
+check("after a reload, the bar put back behind the hook's back goes see-through again",
+      rt.eval("MainStatusTrackingBarContainer:GetAlpha()") == 0, rt.eval("MainStatusTrackingBarContainer:GetAlpha()"))
+rt.execute("""
+LONER = CreateFrame("StatusBar", nil, MainStatusTrackingBarContainer)
+rawset(LONER, "IsIgnoringParentAlpha", function() return true end)
+rawset(LONER, "GetChildren", function() end)
+rawset(MainStatusTrackingBarContainer, "GetChildren", function() return LONER end)
+for i = 1, 3 do DRIVER_TICK() end
+""")
+check("and a part that ignores the bar's alpha is made see-through too",
+      rt.eval("LONER:GetAlpha()") == 0, rt.eval("LONER:GetAlpha()"))
 rt.execute('NS.Set("hideStatusBars", false) MainStatusTrackingBarContainer:SetAlpha(1)')
+check("switched off, that part comes back", rt.eval("LONER:GetAlpha()") == 1)
+rt.execute('for i = 1, 3 do DRIVER_TICK() end')
+check("and the watcher leaves the bar alone", rt.eval("MainStatusTrackingBarContainer:GetAlpha()") == 1)
 check("and switched off, the client's alpha stands",
       rt.eval("MainStatusTrackingBarContainer:GetAlpha()") == 1)
 check("the toggle is on the OSD page, not under the display's own switch",

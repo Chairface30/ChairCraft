@@ -72,6 +72,26 @@ local function Parts(bar)
     return parts
 end
 
+-- Frames inside a bar, two levels down, that ignore the bar's alpha: they
+-- would stay drawn with the bar see-through, so they are made see-through
+-- themselves.
+local function Loners(bar)
+    local out = {}
+    local function Walk(frame, depth)
+        local ok, children = pcall(function() return { frame:GetChildren() } end)
+        if not ok then return end
+        for _, child in ipairs(children) do
+            local okIgnore, ignoring = pcall(child.IsIgnoringParentAlpha, child)
+            if okIgnore and ignoring == true then out[#out + 1] = child end
+            if depth < 2 then Walk(child, depth + 1) end
+        end
+    end
+    Walk(bar, 1)
+    return out
+end
+
+local alphaTaken = {}   -- frame -> its alpha before we made it see-through
+
 local function Locked()
     local ok, locked = pcall(InCombatLockdown)
     return ok and locked
@@ -84,6 +104,13 @@ local concealing = false
 local function Conceal(bar)
     concealing = true
     pcall(bar.SetAlpha, bar, 0)
+    for _, loner in ipairs(Loners(bar)) do
+        local ok, alpha = pcall(loner.GetAlpha, loner)
+        if ok and (tonumber(alpha) or 0) > 0 then
+            if alphaTaken[loner] == nil then alphaTaken[loner] = alpha end
+            pcall(loner.SetAlpha, loner, 0)
+        end
+    end
     concealing = false
     -- The mouse cannot be changed on some frames in combat; that waits.
     if Locked() then return end
@@ -108,7 +135,50 @@ end
 
 local function Reveal(bar)
     pcall(bar.SetAlpha, bar, 1)
+    for _, loner in ipairs(Loners(bar)) do
+        if alphaTaken[loner] ~= nil then
+            pcall(loner.SetAlpha, loner, alphaTaken[loner])
+            alphaTaken[loner] = nil
+        end
+    end
     GiveMouse(bar)
+end
+
+-- Whether the client has put any of a hidden bar back on screen.
+local function Showing(bar)
+    local ok, alpha = pcall(bar.GetAlpha, bar)
+    if ok and (tonumber(alpha) or 0) > 0.01 then return true end
+    for _, loner in ipairs(Loners(bar)) do
+        local okL, a = pcall(loner.GetAlpha, loner)
+        if okL and (tonumber(a) or 0) > 0.01 then return true end
+    end
+    return false
+end
+
+-- The hooks miss some of the ways the client puts a bar back after login or
+-- /reload (an alpha animation, a layout pass that never calls SetAlpha on the
+-- bar, a child that ignores its parent's alpha), and the bar came back until
+-- the setting was toggled (2026-12-20). So while hiding, the bars' actual
+-- alpha is checked a few times a second and put back to see-through. Reading
+-- alpha is cheap and nothing of Blizzard's runs.
+local POLL = 0.25
+local poller
+local function Poll(on)
+    if not on then
+        if poller then poller:SetScript("OnUpdate", nil) end
+        return
+    end
+    if not poller then poller = CreateFrame("Frame") end
+    local elapsed = 0
+    poller:SetScript("OnUpdate", function(_, dt)
+        elapsed = elapsed + (dt or 0)
+        if elapsed < POLL then return end
+        elapsed = 0
+        if not hiding then poller:SetScript("OnUpdate", nil) return end
+        for _, bar in ipairs(Bars()) do
+            if Hidden(bar) and Showing(bar) then Conceal(bar) end
+        end
+    end)
 end
 
 local waiter
@@ -152,6 +222,7 @@ local function Apply(enabled)
                 Reveal(bar)
             end
         end
+        Poll(true)
         -- And once more when the client has finished laying the bars out
         -- after login, whatever it did to them in between.
         if not settled and ns.After then
@@ -161,6 +232,7 @@ local function Apply(enabled)
         end
     elseif hiding then
         hiding = false
+        Poll(false)
         wipe(shown)
         for _, bar in ipairs(bars) do Reveal(bar) end
         if not Locked() then
